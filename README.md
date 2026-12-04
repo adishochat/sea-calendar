@@ -1,12 +1,15 @@
 # sea-calendar
 
-Puts **kite-surfing** and **swimming** windows into Google Calendar from sea forecasts
+Puts **swimming** windows into Google Calendar from sea forecasts
 (wind, waves, daylight), by default for Dor beach (חוף דור), Israel.
 
 - A week-ahead estimate (Sundays), a daily re-check of today, and an evening re-check of tomorrow.
-- Kite: wind above 16 kn. Swim: waves up to 0.4 m and wind up to 10 kn. Daylight only. All configurable.
+- Swim: waves up to 0.4 m and wind up to 10 kn. Daylight only. All configurable. (The kite estimate was dropped;
+  kite events already in the calendar are left as they are.)
 - Wind and waves from Open-Meteo; optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
+- Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`)
+  for a dashboard. Runs skipped by `--only-hour`/`--only-weekday` and `--dry-run` do not write it.
 - Python 3.9+, standard library only. Runs on macOS (launchd) or Linux (cron).
 
 ## Quick start

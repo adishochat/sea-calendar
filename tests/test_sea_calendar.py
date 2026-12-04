@@ -32,24 +32,24 @@ def cfg(**over):
     return sc.deep_merge(sc.DEFAULT_CONFIG, over)
 
 
-class Windows(unittest.TestCase):
-    def test_kite_window_basic_and_threshold_is_strictly_above(self):
-        data = make_data({h: 16 for h in range(6, 19)} | {h: 18 for h in (10, 11, 12, 13)})
-        w = sc.evaluate(cfg(), data, [DAY])
-        kites = [x for x in w if x["kind"] == "kite"]
-        self.assertEqual(len(kites), 1)           # 16 kn itself does not count, only >16
-        self.assertEqual((kites[0]["start"], kites[0]["end"]), (at(10), at(14)))
+CALM = {h: 0.2 for h in range(0, 24)}   # small waves all day
 
-    def test_kite_ignores_waves(self):
-        data = make_data({h: 20 for h in range(6, 19)}, {h: 2.5 for h in range(6, 19)})
-        kites = [x for x in sc.evaluate(cfg(), data, [DAY]) if x["kind"] == "kite"]
-        self.assertEqual(len(kites), 1)
+
+class Windows(unittest.TestCase):
+    def test_swim_window_basic(self):
+        data = make_data({h: 15 for h in range(6, 19)} | {h: 8 for h in (10, 11, 12, 13)}, CALM)
+        w = sc.evaluate(cfg(), data, [DAY])
+        self.assertEqual([(x["kind"], x["start"], x["end"]) for x in w], [("swim", at(10), at(14))])
+
+    def test_windy_calm_sea_gives_no_kite(self):
+        data = make_data({h: 25 for h in range(6, 19)} | {h: 5 for h in (7, 8)}, CALM)
+        w = sc.evaluate(cfg(kite={"min_wind_kn": 16}), data, [DAY])   # old kite config key is ignored
+        self.assertEqual([(x["kind"], x["start"], x["end"]) for x in w], [("swim", at(7), at(9))])
 
     def test_window_clipped_to_daylight(self):
-        data = make_data({h: 20 for h in range(0, 24)})
-        k = [x for x in sc.evaluate(cfg(), data, [DAY]) if x["kind"] == "kite"][0]
-        self.assertEqual(k["start"], at(6, 20))   # sunrise
-        self.assertEqual(k["end"], at(18, 10))    # sunset 17:40 + 30 min
+        s = sc.evaluate(cfg(), make_data({h: 5 for h in range(0, 24)}, CALM), [DAY])[0]
+        self.assertEqual(s["start"], at(6, 20))   # sunrise
+        self.assertEqual(s["end"], at(18, 10))    # sunset 17:40 + 30 min
 
     def test_swim_needs_both_calm_wind_and_small_waves(self):
         wind = {h: 8 for h in range(6, 19)}
@@ -64,40 +64,31 @@ class Windows(unittest.TestCase):
         self.assertEqual(sc.evaluate(cfg(), make_data({h: 5 for h in range(6, 19)}), [DAY]), [])
 
     def test_min_duration_filters_short_windows(self):
-        one_hour = make_data({h: 5 for h in range(6, 19)} | {10: 20})
-        kites = lambda c: [x for x in sc.evaluate(c, one_hour, [DAY]) if x["kind"] == "kite"]
-        self.assertEqual(len(kites(cfg())), 1)                           # exactly 60 min meets the 60 min minimum
-        self.assertEqual(len(kites(cfg(min_window_minutes=90))), 0)      # but not a 90 min minimum
+        one_hour = make_data({h: 20 for h in range(6, 19)} | {10: 5}, CALM)
+        self.assertEqual(len(sc.evaluate(cfg(), one_hour, [DAY])), 1)                        # 60 min meets 60 min
+        self.assertEqual(len(sc.evaluate(cfg(min_window_minutes=90), one_hour, [DAY])), 0)   # not 90
 
     def test_two_separate_windows_in_one_day(self):
-        wind = {h: 5 for h in range(6, 19)} | {h: 20 for h in (8, 9, 14, 15, 16)}
-        kites = [x for x in sc.evaluate(cfg(), make_data(wind), [DAY]) if x["kind"] == "kite"]
-        self.assertEqual([(k["start"].hour, k["end"].hour) for k in kites], [(8, 10), (14, 17)])
-
-    def test_direction_filter(self):
-        data = make_data({h: 20 for h in range(6, 19)})
-        east = cfg(kite={"direction_filter": {"from_deg": 200, "to_deg": 340}})
-        for h in data["wind"]["open_meteo"]:
-            data["wind"]["open_meteo"][h]["dir"] = 90   # offshore
-        self.assertEqual(sc.evaluate(east, data, [DAY]), [])
-        self.assertEqual(len(sc.evaluate(cfg(), data, [DAY])), 1)   # default: no filter
+        wind = {h: 20 for h in range(6, 19)} | {h: 5 for h in (8, 9, 14, 15, 16)}
+        w = sc.evaluate(cfg(), make_data(wind, CALM), [DAY])
+        self.assertEqual([(x["start"].hour, x["end"].hour) for x in w], [(8, 10), (14, 17)])
 
 
 class SourceAgreement(unittest.TestCase):
     def test_agree_partial_single(self):
-        wind = {h: 20 for h in range(6, 19)}
-        both = make_data(wind, extra_sources={"windguru": wind})
+        wind = {h: 5 for h in range(6, 19)}
+        both = make_data(wind, CALM, extra_sources={"windguru": wind})
         self.assertEqual(sc.evaluate(cfg(), both, [DAY])[0]["level"], "agree")
-        split = make_data(wind, extra_sources={"windguru": {h: 10 for h in range(6, 19)}})
+        split = make_data(wind, CALM, extra_sources={"windguru": {h: 20 for h in range(6, 19)}})
         w = sc.evaluate(cfg(), split, [DAY])[0]
         self.assertEqual(w["level"], "partial")
         self.assertTrue(sc.event_title(cfg(), w).endswith("(מקור אחד)"))
         self.assertEqual(sc.evaluate(cfg(include_partial=False), split, [DAY]), [])
-        self.assertEqual(sc.evaluate(cfg(), make_data(wind), [DAY])[0]["level"], "single")
+        self.assertEqual(sc.evaluate(cfg(), make_data(wind, CALM), [DAY])[0]["level"], "single")
 
     def test_missing_hours_in_second_source_are_not_a_disagreement(self):
-        wind = {h: 20 for h in range(6, 19)}
-        data = make_data(wind, extra_sources={"windguru": {h: 20 for h in range(6, 12)}})
+        wind = {h: 5 for h in range(6, 19)}
+        data = make_data(wind, CALM, extra_sources={"windguru": {h: 5 for h in range(6, 12)}})
         w = sc.evaluate(cfg(), data, [DAY])[0]
         # hours covered by one source only make the window "single", never "partial":
         # missing data is not a disagreement, so no "(מקור אחד)" suffix in the title
@@ -109,6 +100,9 @@ class FakeCal:
     def __init__(self):
         self.events, self.ids = {}, itertools.count(1)
         self.calls = []
+
+    def ensure_calendar(self, cfg, state):
+        return "cal"
 
     def list_managed(self, cal_id, tmin, tmax):
         return [dict(e) for e in self.events.values()
@@ -144,29 +138,29 @@ class Sync(unittest.TestCase):
 
     def test_idempotent(self):
         cal, st = FakeCal(), new_state()
-        data = make_data({h: 20 for h in range(6, 19)})
+        data = make_data({h: 5 for h in range(6, 19)}, CALM)
         self.assertEqual([c["type"] for c in self.run_sync(cal, st, data)], ["added"])
         self.assertEqual(self.run_sync(cal, st, data), [])
         self.assertEqual(cal.calls, ["insert"])
 
     def test_forecast_change_moves_then_removes(self):
         cal, st = FakeCal(), new_state()
-        self.run_sync(cal, st, make_data({h: 20 for h in range(9, 15)} | {h: 5 for h in (6, 7, 8, 15, 16, 17, 18)}))
-        ch = self.run_sync(cal, st, make_data({h: 20 for h in range(10, 15)} | {h: 5 for h in (6, 7, 8, 9, 15, 16, 17, 18)}))
+        self.run_sync(cal, st, make_data({h: 5 for h in range(9, 15)} | {h: 20 for h in (6, 7, 8, 15, 16, 17, 18)}, CALM))
+        ch = self.run_sync(cal, st, make_data({h: 5 for h in range(10, 15)} | {h: 20 for h in (6, 7, 8, 9, 15, 16, 17, 18)}, CALM))
         self.assertEqual([c["type"] for c in ch], ["moved"])
         self.assertEqual(sc.ev_time(next(iter(cal.events.values())), "start"), at(10))
-        ch = self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}))
+        ch = self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}, CALM))
         self.assertEqual([c["type"] for c in ch], ["removed"])
         self.assertEqual(cal.events, {})
 
     def test_user_deleted_event_is_not_recreated(self):
         cal, st = FakeCal(), new_state()
-        data = make_data({h: 20 for h in range(6, 19)})
+        data = make_data({h: 5 for h in range(6, 19)}, CALM)
         self.run_sync(cal, st, data)
         cal.events.clear()                       # user deletes it in Google Calendar
         self.assertEqual(self.run_sync(cal, st, data), [])
         self.assertEqual(cal.events, {})
-        self.assertIn(f"{DAY.isoformat()}|kite", st["dismissed"])
+        self.assertIn(f"{DAY.isoformat()}|swim", st["dismissed"])
 
     def test_foreign_events_untouched_and_dry_run_writes_nothing(self):
         cal, st = FakeCal(), new_state()
@@ -174,17 +168,88 @@ class Sync(unittest.TestCase):
                               "start": {"dateTime": at(10).isoformat()}, "end": {"dateTime": at(11).isoformat()}}
         # list_managed is filtered server-side by the seaCal marker; emulate that
         cal.list_managed = lambda *a, **k: []
-        ch = self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}), dry=True)
+        ch = self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}, CALM), dry=True)
         self.assertEqual([c["type"] for c in ch], ["added"])
         self.assertEqual(list(cal.events), ["mine"])
 
     def test_past_windows_are_not_added_or_deleted(self):
         cal, st = FakeCal(), new_state()
         late = at(19)   # after sunset window ended
-        self.assertEqual(self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}), now=late), [])
-        self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}))
-        self.assertEqual(self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}), now=late), [])
+        self.assertEqual(self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}, CALM), now=late), [])
+        self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}, CALM))
+        self.assertEqual(self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}, CALM), now=late), [])
         self.assertEqual(len(cal.events), 1)
+
+
+    def test_existing_kite_events_are_left_alone(self):
+        cal, st = FakeCal(), new_state()
+        kite = {"id": "k1", "summary": "🪁 קייט – הערכה",
+                "start": {"dateTime": at(10).isoformat()}, "end": {"dateTime": at(12).isoformat()},
+                "extendedProperties": {"private": {"seaCal": "1", "kind": "kite", "date": DAY.isoformat()}}}
+        cal.events["k1"] = dict(kite)
+        st["created"]["k1"] = f"{DAY.isoformat()}|kite"
+        self.run_sync(cal, st, make_data({h: 5 for h in range(6, 19)}, CALM))
+        self.run_sync(cal, st, make_data({h: 20 for h in range(6, 19)}, CALM))
+        self.assertEqual(cal.events["k1"], kite)              # not patched or deleted
+        self.assertEqual(cal.calls, ["insert", "delete"])     # only the swim event was added, then removed
+        self.assertEqual(st["created"]["k1"], f"{DAY.isoformat()}|kite")
+
+
+class StatusFile(unittest.TestCase):
+    """cmd_sync with forecast, calendar, config and state stubbed; status.json goes to a temp dir."""
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.tmp.name, "status.json")
+        self.cal = FakeCal()
+        self.day = dt.datetime.now(TZ).date() + dt.timedelta(days=1)
+        self.fetch = mock.Mock(return_value=make_data({h: 5 for h in range(6, 19)},
+                                                      {h: 0.2 for h in range(24)}, day=self.day))
+        for target, value in [("STATUS_PATH", self.path), ("fetch_all", self.fetch),
+                              ("GCal", lambda: self.cal), ("load_config", lambda: cfg(notify=False)),
+                              ("load_state", new_state), ("save_state", lambda s: None)]:
+            p = mock.patch.object(sc, target, value)
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+
+    def sync(self, **kw):
+        import argparse
+        args = dict(mode="tomorrow", dry_run=False, only_hour=None, only_weekday=None)
+        args.update(kw)
+        sc.cmd_sync(argparse.Namespace(**args))
+
+    def status(self):
+        import json
+        with open(self.path, encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_written_after_a_run(self):
+        self.sync()
+        s = self.status()
+        self.assertEqual(set(s), {"lastRun", "ok", "nextSwimWindow", "eventsThisWeek"})
+        self.assertTrue(s["ok"])
+        self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
+        self.assertFalse(s["lastRun"].endswith("Z"))
+        self.assertEqual(s["nextSwimWindow"], {"start": at(6, 20, self.day).isoformat(),
+                                               "end": at(18, 10, self.day).isoformat()})
+        self.assertEqual(s["eventsThisWeek"], 1)
+
+    def test_failure_writes_ok_false_and_reraises(self):
+        self.fetch.side_effect = RuntimeError("forecast down")
+        with self.assertRaises(RuntimeError):
+            self.sync()
+        s = self.status()
+        self.assertEqual((s["ok"], s["nextSwimWindow"], s["eventsThisWeek"]), (False, None, 0))
+        self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
+
+    def test_not_written_when_gated_or_dry_run(self):
+        self.sync(only_hour=(dt.datetime.now(TZ).hour + 1) % 24)
+        self.sync(dry_run=True)
+        self.assertFalse(os.path.exists(self.path))
+        self.fetch.assert_called_once()     # the gated run did nothing, the dry run did run
 
 
 class CronAndGate(unittest.TestCase):
@@ -220,12 +285,12 @@ class Helpers(unittest.TestCase):
         self.assertAlmostEqual(sc.mean_dir([350, 10]) % 360, 0, delta=0.5)
 
     def test_event_body_marks_and_free_time(self):
-        w = sc.evaluate(cfg(), make_data({h: 20 for h in range(6, 19)}), [DAY])[0]
+        w = sc.evaluate(cfg(), make_data({h: 5 for h in range(6, 19)}, CALM), [DAY])[0]
         b = sc.event_body(cfg(), w)
         self.assertEqual(b["extendedProperties"]["private"]["seaCal"], "1")
         self.assertEqual(b["transparency"], "transparent")
         self.assertEqual(b["status"], "tentative")
-        self.assertIn("קייט", b["summary"])
+        self.assertIn("שחייה", b["summary"])
 
 
 if __name__ == "__main__":

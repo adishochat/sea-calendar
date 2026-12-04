@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-sea_calendar.py - find kite / swim windows from wave + wind forecasts and keep
-them in a Google Calendar.
+sea_calendar.py - find swim windows from wave + wind forecasts and keep them in a
+Google Calendar. Each real sync run also writes status.json next to this script.
 
 Standard library only (Python 3.9+), so it runs on a stock Mac with no installs.
 
@@ -46,6 +46,8 @@ STATE_PATH = os.path.join(HOME, "state.json")
 TOKEN_PATH = os.path.join(HOME, "token.json")
 CLIENT_PATH = os.path.join(HOME, "client_secret.json")
 LOG_DIR = os.path.join(HOME, "logs")
+# read by the dashboard; next to the installed script (~/.sea-calendar/)
+STATUS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "status.json")
 
 DEFAULT_CONFIG = {
     "timezone": "Asia/Jerusalem",
@@ -58,7 +60,6 @@ DEFAULT_CONFIG = {
     # Window = sunrise + start_offset .. sunset + end_offset
     "daylight": {"start_offset_min": 0, "end_offset_min": 30},
     "min_window_minutes": 60,
-    "kite": {"min_wind_kn": 16, "direction_filter": None},  # filter: {"from_deg": 200, "to_deg": 340}
     "swim": {"max_wave_m": 0.4, "max_wind_kn": 10},
     "sources": {
         "open_meteo": {"enabled": True},
@@ -69,8 +70,7 @@ DEFAULT_CONFIG = {
     # When two wind sources disagree: keep the window but mark it "one source only"
     "include_partial": True,
     "calendar": {"calendar_name": "תחזית ים", "calendar_id": None},
-    "titles": {"kite": "🪁 קייט – הערכה", "swim": "🏊 שחייה – הערכה",
-               "partial_suffix": " (מקור אחד)"},
+    "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)"},
     "event_status": "tentative",
     "notify": True,
     "schedule": {
@@ -85,8 +85,9 @@ AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 CAL_API = "https://www.googleapis.com/calendar/v3"
 
-KIND_ORDER = ("kite", "swim")
-COLORS = {"kite": "9", "swim": "7"}
+# Kite was dropped 2026-12-04. Old kite events in the calendar are left alone: sync only looks at these kinds.
+KIND_ORDER = ("swim",)
+COLORS = {"swim": "7"}
 HOUR = dt.timedelta(hours=1)
 
 
@@ -239,14 +240,6 @@ def fetch_all(cfg):
 
 # --------------------------------------------------------------------------- evaluation
 
-def direction_ok(deg, flt):
-    if not flt or deg is None:
-        return True
-    a, b = flt["from_deg"] % 360, flt["to_deg"] % 360
-    deg %= 360
-    return a <= deg <= b if a <= b else (deg >= a or deg <= b)
-
-
 def compass(deg):
     if deg is None:
         return "?"
@@ -268,10 +261,7 @@ def hour_levels(cfg, data, h):
     'partial' (some pass), None (nothing passes or not enough data)."""
     srcs = {n: w[h] for n, w in data["wind"].items() if h in w and w[h].get("kn") is not None}
     if not srcs:
-        return {"kite": None, "swim": None}
-    kite = cfg["kite"]
-    kite_pass = [n for n, v in srcs.items()
-                 if v["kn"] > kite["min_wind_kn"] and direction_ok(v.get("dir"), kite.get("direction_filter"))]
+        return {"swim": None}
     wave = data["waves"].get(h)
     swim_pass = []
     if wave and wave.get("m") is not None and wave["m"] <= cfg["swim"]["max_wave_m"]:
@@ -283,7 +273,7 @@ def hour_levels(cfg, data, h):
         if len(passing) == len(srcs):
             return "agree" if len(srcs) > 1 else "single"
         return "partial"
-    return {"kite": level(kite_pass), "swim": level(swim_pass)}
+    return {"swim": level(swim_pass)}
 
 
 def window_stats(data, hours):
@@ -564,9 +554,8 @@ def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False):
 
 
 def describe_change(c):
-    names = {"kite": "קייט", "swim": "שחייה"}
     d = c["date"].strftime("%d/%m")
-    kind = names[c["kind"]]
+    kind = "שחייה"
     if c["type"] == "removed":
         e = c["event"]
         return f"{d} {kind}: בוטל החלון {ev_time(e, 'start').strftime('%H:%M')}-{ev_time(e, 'end').strftime('%H:%M')}"
@@ -599,7 +588,6 @@ def dates_for_mode(cfg, mode, today):
 def print_check(cfg, data, windows, dates, hourly=False):
     for w in data["warnings"]:
         print("!", w)
-    kinds = {"kite": "קייט", "swim": "שחייה"}
     lv = {"agree": "כל המקורות מסכימים", "single": "", "partial": "מקור אחד בלבד"}
     for d in dates:
         day = [w for w in windows if w["date"] == d]
@@ -610,7 +598,7 @@ def print_check(cfg, data, windows, dates, hourly=False):
         if not day:
             print("  אין חלון מתאים")
         for w in day:
-            print(f"  {kinds[w['kind']]:6} {w['start'].strftime('%H:%M')}-{w['end'].strftime('%H:%M')}  {lv[w['level']]}")
+            print(f"  {'שחייה':6} {w['start'].strftime('%H:%M')}-{w['end'].strftime('%H:%M')}  {lv[w['level']]}")
             for line in fmt_stats(w):
                 print("         " + line)
         if hourly and d in data["sun"]:
@@ -621,7 +609,7 @@ def print_check(cfg, data, windows, dates, hourly=False):
                 wv = data["waves"].get(h, {}).get("m")
                 lvl = hour_levels(cfg, data, h)
                 print(f"    {h.strftime('%H:%M')}  {'  '.join(parts)}  גל {wv if wv is None else format(wv, '.1f')}  "
-                      f"קייט={lvl['kite'] or '-'} שחייה={lvl['swim'] or '-'}")
+                      f"שחייה={lvl['swim'] or '-'}")
                 h += HOUR
 
 
@@ -644,12 +632,34 @@ def should_run(now, only_hour=None, only_weekday=None):
     return True
 
 
+def write_status(status):
+    tmp = STATUS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(status, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATUS_PATH)
+
+
 def cmd_sync(args):
+    """Writes status.json only for runs that really happen: not when gated by --only-hour/--only-weekday
+    (cron fires hourly) and not for --dry-run, so a missed scheduled run shows up as a stale lastRun."""
     cfg = load_config()
     tz = ZoneInfo(cfg["timezone"])
     now = dt.datetime.now(tz)
     if not should_run(now, args.only_hour, args.only_weekday):
         return
+    if args.dry_run:
+        return run_sync(args, cfg, now)
+    status = {"lastRun": now.isoformat(), "ok": False, "nextSwimWindow": None, "eventsThisWeek": 0}
+    try:
+        status.update(run_sync(args, cfg, now), ok=True)
+    finally:
+        write_status(status)
+
+
+def run_sync(args, cfg, now):
+    """One sync. Returns the status fields: next swim window computed this run that has not ended,
+    and the number of swim events in the calendar from today through +6 days."""
+    tz = now.tzinfo
     dates = dates_for_mode(cfg, args.mode, now.date())
     data = fetch_all(cfg)
     for w in data["warnings"]:
@@ -661,16 +671,24 @@ def cmd_sync(args):
     changes = sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=args.dry_run)
     if not args.dry_run:
         save_state(state)
+    upcoming = [w for w in windows if w["kind"] == "swim" and w["end"] > now]
+    nxt = min(upcoming, key=lambda w: w["start"], default=None)
+    week_start = dt.datetime.combine(now.date(), dt.time(0), tz)
+    in_week = cal.list_managed(cal_id, week_start, week_start + dt.timedelta(days=7))
+    result = {"nextSwimWindow": nxt and {"start": nxt["start"].isoformat(), "end": nxt["end"].isoformat()},
+              "eventsThisWeek": sum(1 for e in in_week
+                                    if e.get("extendedProperties", {}).get("private", {}).get("kind") == "swim")}
     prefix = "[dry-run] " if args.dry_run else ""
     if not changes:
         log(f"{prefix}{args.mode}: no changes ({len(windows)} windows)")
-        return
+        return result
     lines = [describe_change(c) for c in changes]
     for line in lines:
         log(prefix + line)
     significant = [describe_change(c) for c in changes if c["type"] != "details"]
     if cfg["notify"] and significant and not args.dry_run:
         notify("תחזית ים עודכנה", "\n".join(significant[:4]))
+    return result
 
 
 def cmd_init(_args):

@@ -4,6 +4,7 @@ __pycache__/
 client_secret.json
 token.json
 state.json
+status.json
 config.json
 logs/
 .sea-calendar/

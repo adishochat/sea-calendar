@@ -1,11 +1,11 @@
 ---
 name: sea-conditions-calendar
-description: Puts kite-surfing and swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, kite or swim forecast events, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the kite/swim thresholds (wind knots, wave height, hours), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
+description: Puts swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, swim forecast events, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the swim thresholds (wind knots, wave height, hours), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
 ---
 
 # Sea conditions calendar
 
-A small Python tool (`scripts/sea_calendar.py`, standard library only) that runs **on the user's Mac**, reads the forecast, decides when the sea suits kiting or swimming, and writes tentative events to a dedicated Google Calendar.
+A small Python tool (`scripts/sea_calendar.py`, standard library only) that runs **on the user's Mac**, reads the forecast, decides when the sea suits swimming, and writes tentative events to a dedicated Google Calendar.
 
 The user writes Hebrew. Reply in Hebrew and keep jargon light (say "הגדרות" rather than "config JSON" unless they use the term first).
 
@@ -19,13 +19,12 @@ Defaults (all editable in `~/.sea-calendar/config.json`):
 
 | | Rule |
 |---|---|
-| Kite | wind **above** 16 kn. Waves do not matter. No direction filter (the user chose that; mention once that offshore/east wind is the dangerous case and a filter exists, only if they bring up safety or ask for one) |
 | Swim | waves **at most** 0.4 m **and** wind **at most** 10 kn |
 | Hours | sunrise to 30 minutes after sunset |
 | Minimum window | 60 minutes |
 | Place | Dor beach, wind point 32.614, 34.910; wave point 32.62, 34.88 (slightly offshore so the grid cell is sea) |
 
-Kite and swim can never overlap (the wind ranges are disjoint), so no tie-break is needed.
+Swim only: the kite estimate was dropped on 2026-12-04. A `kite` key left in an old `config.json` is ignored. Kite events already in the calendar are neither updated nor deleted by the tool; the user removes them by hand if they want.
 
 **Sources.** Open-Meteo gives waves and wind. Windguru WRF-9 can be added as a second wind source (see `references/windguru.md`); it is off by default because Windguru has no documented public API and the endpoint is unverified. With two wind sources, a window where both pass is plain; a window where only one passes is kept but the title gets " (מקור אחד)" and the description says so. A source that has no data for an hour is not counted as disagreeing.
 
@@ -43,8 +42,9 @@ Design choices worth knowing, because users will ask about them:
 
 - Events are **tentative, show as free, and titled "הערכה"** so a forecast never blocks real plans and is visibly an estimate.
 - They live in their own calendar ("תחזית ים", created on first run) and carry a hidden marker. The tool never touches events without the marker.
-- If the user **deletes** an event, it is remembered and not recreated for that day and kind.
+- If the user **deletes** an event, it is remembered and not recreated for that day.
 - Windows that already ended are left alone. Forecast changes that only alter the description update silently; added, moved or removed windows trigger a macOS notification.
+- Every sync that actually runs (not `--dry-run`, not an hourly cron call skipped by `--only-hour`/`--only-weekday`) writes `status.json` next to the script: `lastRun` (local time with offset), `ok`, `nextSwimWindow` (`{start, end}` or null) and `eventsThisWeek` (swim events in the calendar from today through +6 days). A failed run writes `ok: false` and still exits with an error. A dashboard reads it to spot failed or missed runs.
 
 ## First-time setup (walk the user through it, one step at a time)
 
@@ -74,9 +74,8 @@ Oracle may reclaim Always Free VMs that stay almost idle, so if updates stop, ch
 
 Edit `~/.sea-calendar/config.json`; only keys that differ from the defaults need to be there. Common requests:
 
-- thresholds: `kite.min_wind_kn`, `swim.max_wave_m`, `swim.max_wind_kn`
+- thresholds: `swim.max_wave_m`, `swim.max_wind_kn`
 - hours: `daylight.start_offset_min`, `daylight.end_offset_min`; shortest window: `min_window_minutes`
-- direction filter: `kite.direction_filter` = `{"from_deg": 200, "to_deg": 340}` (wraps around north if from > to)
 - another beach: `location` (lat/lon for wind, `wave_lat`/`wave_lon` slightly offshore). Several beaches need a second config and a second calendar name; the tool handles one location per config
 - run times: `schedule`, then `install-schedule` again
 - hide partial-agreement windows: `include_partial: false`
