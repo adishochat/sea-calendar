@@ -650,6 +650,30 @@ def parse_alert(msg, tz, sender_name):
             "details": details, "link": link.group(0) if link else None, "received": msg["received"]}
 
 
+def wanted_kite_alerts(alerts, now, horizon_days):
+    """The windows to show, from all recent alerts, applied oldest first:
+    - a "yes" removes earlier "maybe" alerts for the same spot and date
+    - a newer alert replaces an earlier one of the same level, spot and date whose hours overlap
+    Then only windows that have not ended and fall within today .. today+horizon_days are kept."""
+    seen, unique = set(), []
+    for a in alerts:
+        if a["id"] not in seen:
+            seen.add(a["id"])
+            unique.append(a)
+    kept = []
+    for a in sorted(unique, key=lambda a: a["received"]):
+        def same(k):
+            return k["spot"] == a["spot"] and k["date"] == a["date"]
+        if a["level"] == "yes":
+            kept = [k for k in kept if not (same(k) and k["level"] == "maybe")]
+        kept = [k for k in kept if not (same(k) and k["level"] == a["level"]
+                                        and overlap(k["start"], k["end"], a["start"], a["end"]))]
+        kept.append(a)
+    today = now.date()
+    last = today + dt.timedelta(days=horizon_days)
+    return sorted((k for k in kept if k["end"] > now and today <= k["date"] <= last), key=lambda k: k["start"])
+
+
 # --------------------------------------------------------------------------- commands
 
 def dates_for_mode(cfg, mode, today):

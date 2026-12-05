@@ -79,5 +79,55 @@ class ResolveDate(unittest.TestCase):
         self.assertIsNone(r("בקרוב", None, dt.date(2026, 12, 4)))
 
 
+THU = dt.date(2026, 12, 3)
+
+
+def alert(id, level, sh, eh, recv, day=THU, spot="קיסריה"):
+    s = dt.datetime.combine(day, dt.time(sh), TZ)
+    return {"id": id, "level": level, "spot": spot, "date": day, "start": s,
+            "end": dt.datetime.combine(day, dt.time(eh), TZ), "details": [], "link": None, "received": recv}
+
+
+NOW = t(2026, 12, 1, 13)
+
+
+def ids(xs):
+    return [a["id"] for a in xs]
+
+
+class Wanted(unittest.TestCase):
+    def test_yes_removes_earlier_maybe_same_day(self):   # the Thursday case from the spec
+        w = sc.wanted_kite_alerts([alert("m", "maybe", 9, 10, t(2026, 12, 1, 9, 1)),
+                                   alert("y", "yes", 12, 14, t(2026, 12, 1, 12, 1))], NOW, 3)
+        self.assertEqual(ids(w), ["y"])
+
+    def test_later_maybe_does_not_remove_yes(self):
+        w = sc.wanted_kite_alerts([alert("y", "yes", 12, 14, t(2026, 12, 1, 9)),
+                                   alert("m", "maybe", 15, 16, t(2026, 12, 1, 12))], NOW, 3)
+        self.assertEqual(ids(w), ["y", "m"])
+
+    def test_overlapping_same_type_newer_wins_separate_ones_stay(self):
+        w = sc.wanted_kite_alerts([alert("a", "yes", 12, 14, t(2026, 12, 1, 9)),
+                                   alert("b", "yes", 13, 15, t(2026, 12, 1, 10)),
+                                   alert("c", "yes", 16, 17, t(2026, 12, 1, 11))], NOW, 3)
+        self.assertEqual(ids(w), ["b", "c"])
+
+    def test_other_spot_or_day_unaffected(self):
+        w = sc.wanted_kite_alerts([alert("m1", "maybe", 9, 10, t(2026, 12, 1, 9), spot="בת ים"),
+                                   alert("m2", "maybe", 9, 10, t(2026, 12, 1, 9), day=dt.date(2026, 12, 4)),
+                                   alert("y", "yes", 12, 14, t(2026, 12, 1, 12))], NOW, 3)
+        self.assertEqual(ids(w), ["m1", "y", "m2"])
+
+    def test_ended_and_out_of_horizon_dropped(self):
+        today = alert("x", "yes", 12, 14, t(2026, 12, 3, 9), day=THU)
+        far = alert("f", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=4))
+        edge = alert("e", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=3))
+        self.assertEqual(ids(sc.wanted_kite_alerts([today, far, edge], t(2026, 12, 3, 20), 3)), ["e"])
+
+    def test_same_message_twice_counted_once(self):
+        a = alert("y", "yes", 12, 14, t(2026, 12, 1, 9))
+        self.assertEqual(ids(sc.wanted_kite_alerts([a, dict(a)], NOW, 3)), ["y"])
+
+
 if __name__ == "__main__":
     unittest.main()
