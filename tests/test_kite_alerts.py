@@ -188,5 +188,59 @@ class KiteSync(unittest.TestCase):
         self.assertEqual(sc.describe_change(c), "03/12 קייט: נוסף 12:00-14:00")
 
 
+def b64(s):
+    return base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+
+
+RAW = {"id": "abc", "internalDate": "1796378471000",          # 2026-12-04 12:01:11 Israel time
+       "payload": {"mimeType": "multipart/mixed",
+                   "headers": [{"name": "From", "value": "=?UTF-8?B?" + base64.b64encode("יש משהו?".encode()).decode()
+                                + "?= <yeshmashoo@gmail.com>"},
+                               {"name": "Subject", "value": "יש רוח: קיסריה — יום ראשון"}],
+                   "parts": [{"mimeType": "multipart/alternative", "parts": [
+                       {"mimeType": "text/plain", "body": {"data": b64("✅ יש רוח · קיסריה — יום ראשון 12:00–14:00\n")}},
+                       {"mimeType": "text/html", "body": {"data": b64(HTML_SUN)}}]}]}}
+
+
+class StubAuth:
+    def token(self):
+        return "t"
+
+
+class GmailRead(unittest.TestCase):
+    def test_message_to_input(self):
+        m = sc.gmail_message_to_input(RAW, TZ)
+        self.assertEqual((m["id"], m["from_name"], m["subject"]), ("abc", "יש משהו?", "יש רוח: קיסריה — יום ראשון"))
+        self.assertEqual(m["received"], t(2026, 12, 4, 12, 1) + dt.timedelta(seconds=11))
+        self.assertTrue(m["text"].startswith("✅"))
+        self.assertIn("6.12", m["html"])
+
+    def test_scope_includes_gmail_readonly(self):
+        self.assertIn("https://www.googleapis.com/auth/gmail.readonly", sc.GOOGLE_SCOPE.split())
+
+    def test_missing_scope_gives_clear_error(self):
+        with mock.patch.object(sc, "http_json", side_effect=RuntimeError(
+                "HTTP 403 for x: Request had insufficient authentication scopes.")):
+            with self.assertRaises(RuntimeError) as cm:
+                sc.Gmail(StubAuth()).search("q")
+        self.assertEqual(str(cm.exception), sc.GMAIL_ACCESS_HELP)
+
+    def test_search_follows_pages(self):
+        pages = [{"messages": [{"id": "1"}], "nextPageToken": "p2"}, {"messages": [{"id": "2"}]}]
+        with mock.patch.object(sc, "http_json", side_effect=pages):
+            self.assertEqual(sc.Gmail(StubAuth()).search("q"), ["1", "2"])
+
+    def test_fetch_alerts_parses_and_skips(self):
+        other = dict(RAW, id="zzz", payload=dict(RAW["payload"], headers=[{"name": "From", "value": "Adi <a@b.c>"},
+                                                                         {"name": "Subject", "value": "שלום"}]))
+        fake = mock.Mock()
+        fake.search.return_value = ["abc", "zzz"]
+        fake.get.side_effect = {"abc": RAW, "zzz": other}.get
+        with mock.patch.object(sc, "Gmail", return_value=fake):
+            alerts = sc.fetch_alerts(sc.DEFAULT_CONFIG, t(2026, 12, 4, 20))
+        self.assertEqual([(a["id"], a["date"]) for a in alerts], [("abc", dt.date(2026, 12, 6))])
+        fake.search.assert_called_once_with('subject:("יש רוח" OR "עוד לא") newer_than:4d')
+
+
 if __name__ == "__main__":
     unittest.main()

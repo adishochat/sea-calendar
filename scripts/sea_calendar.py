@@ -15,8 +15,12 @@ Commands
   uninstall-schedule   remove them
 """
 import argparse
+import base64
 import copy
 import datetime as dt
+import email.errors
+import email.header
+import email.utils
 import html
 import http.server
 import json
@@ -72,6 +76,9 @@ DEFAULT_CONFIG = {
     # When two wind sources disagree: keep the window but mark it "one source only"
     "include_partial": True,
     "calendar": {"calendar_name": "תחזית ים", "calendar_id": None},
+    # Kite windows from the "יש משהו?" email alerts in Gmail (read-only). The app alerts up to 72 hours ahead.
+    "kite_alerts": {"enabled": True, "lookback_days": 4, "horizon_days": 3,
+                    "sender_name": "יש משהו?", "query": 'subject:("יש רוח" OR "עוד לא")'},
     "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
                "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי"},
     "event_status": "tentative",
@@ -83,10 +90,13 @@ DEFAULT_CONFIG = {
     },
 }
 
-GOOGLE_SCOPE = "https://www.googleapis.com/auth/calendar"
+GOOGLE_SCOPE = "https://www.googleapis.com/auth/calendar https://www.googleapis.com/auth/gmail.readonly"
 AUTH_URI = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URI = "https://oauth2.googleapis.com/token"
 CAL_API = "https://www.googleapis.com/calendar/v3"
+GMAIL_API = "https://gmail.googleapis.com/gmail/v1/users/me"
+GMAIL_ACCESS_HELP = ("Gmail access missing - enable the Gmail API in your Google Cloud project, then run: "
+                     "python3 sea_calendar.py auth (see references/google-setup.md)")
 
 # Kite was dropped 2026-12-04. Old kite events in the calendar are left alone: sync only looks at these kinds.
 KIND_ORDER = ("swim",)
@@ -391,7 +401,9 @@ def event_body(cfg, w):
 
 # --------------------------------------------------------------------------- Google Calendar
 
-class GCal:
+class GoogleAuth:
+    """Access token from the saved refresh token (shared by Calendar and Gmail)."""
+
     def __init__(self):
         self._access = None
         self._exp = 0
@@ -401,7 +413,7 @@ class GCal:
             raw = json.load(f)
         return raw.get("installed") or raw.get("web")
 
-    def _token(self):
+    def token(self):
         if self._access and time.time() < self._exp - 60:
             return self._access
         if not os.path.exists(TOKEN_PATH):
@@ -424,13 +436,18 @@ class GCal:
         self._exp = time.time() + int(r.get("expires_in", 3600))
         return self._access
 
+
+class GCal:
+    def __init__(self):
+        self.auth = GoogleAuth()
+
     def _req(self, method, path, params=None, body=None):
         url = CAL_API + path
         if params:
             url += "?" + urllib.parse.urlencode(params, doseq=True)
         data = json.dumps(body).encode() if body is not None else None
         return http_json(url, method=method, data=data, headers={
-            "Authorization": "Bearer " + self._token(), "Content-Type": "application/json"})
+            "Authorization": "Bearer " + self.auth.token(), "Content-Type": "application/json"})
 
     def ensure_calendar(self, cfg, state):
         c = cfg["calendar"]
@@ -475,6 +492,38 @@ class GCal:
 
     def delete(self, cal_id, event_id):
         return self._req("DELETE", f"/calendars/{urllib.parse.quote(cal_id)}/events/{event_id}")
+
+
+class Gmail:
+    """Read-only Gmail access: search and read messages."""
+
+    def __init__(self, auth=None):
+        self.auth = auth or GoogleAuth()
+
+    def _req(self, path, params=None):
+        url = GMAIL_API + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        try:
+            return http_json(url, headers={"Authorization": "Bearer " + self.auth.token()})
+        except RuntimeError as e:
+            msg = str(e).lower()
+            if "http 403" in msg and any(k in msg for k in ("insufficient", "service_disabled", "has not been used")):
+                raise RuntimeError(GMAIL_ACCESS_HELP)
+            raise
+
+    def search(self, q):
+        ids, token = [], None
+        while True:
+            p = {"q": q, "maxResults": 100}
+            if token:
+                p["pageToken"] = token
+            r = self._req("/messages", p)
+            ids.extend(m["id"] for m in r.get("messages", []))
+            token = r.get("nextPageToken")
+            if not token:
+                return ids
+
+    def get(self, msg_id):
+        return self._req(f"/messages/{urllib.parse.quote(msg_id)}", {"format": "full"})
 
 
 # --------------------------------------------------------------------------- sync
@@ -749,6 +798,56 @@ def sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, horizon_days, dry_run
     if not dry_run:
         state["kite_dismissed"] = [x for x in dismissed if x.split("|")[1] >= first]
     return changes
+
+
+def _decode_header(v):
+    try:
+        return str(email.header.make_header(email.header.decode_header(v or "")))
+    except (UnicodeDecodeError, LookupError, email.errors.HeaderParseError):
+        return v or ""
+
+
+def gmail_message_to_input(raw, tz):
+    """A Gmail API message (format=full) -> MailMessage dict."""
+    payload = raw.get("payload", {})
+    headers = {h["name"].lower(): _decode_header(h.get("value")) for h in payload.get("headers", [])}
+    bodies = {}
+
+    def walk(part):
+        mime = part.get("mimeType", "")
+        data = part.get("body", {}).get("data")
+        if mime in ("text/plain", "text/html") and data and mime not in bodies:
+            ctype = next((h.get("value", "") for h in part.get("headers", []) if h["name"].lower() == "content-type"), "")
+            cs = re.search(r'charset="?([\w-]+)', ctype)
+            raw_bytes = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+            try:
+                bodies[mime] = raw_bytes.decode(cs.group(1) if cs else "utf-8", errors="replace")
+            except LookupError:
+                bodies[mime] = raw_bytes.decode("utf-8", errors="replace")
+        for sub in part.get("parts", []) or []:
+            walk(sub)
+
+    walk(payload)
+    return {"id": raw["id"],
+            "received": dt.datetime.fromtimestamp(int(raw["internalDate"]) / 1000, tz),
+            "from_name": email.utils.parseaddr(headers.get("from", ""))[0],
+            "subject": headers.get("subject", ""),
+            "text": bodies.get("text/plain", ""), "html": bodies.get("text/html", "")}
+
+
+def fetch_alerts(cfg, now):
+    """All readable alerts from the last lookback_days in Gmail."""
+    ka, tz = cfg["kite_alerts"], ZoneInfo(cfg["timezone"])
+    gm = Gmail()
+    out = []
+    for mid in gm.search(f'{ka["query"]} newer_than:{ka["lookback_days"]}d'):
+        msg = gmail_message_to_input(gm.get(mid), tz)
+        a = parse_alert(msg, tz, ka["sender_name"])
+        if a:
+            out.append(a)
+        elif msg["from_name"].strip() == ka["sender_name"]:
+            log(f"kite alert skipped (could not read): {msg['subject']}")
+    return out
 
 
 # --------------------------------------------------------------------------- commands
