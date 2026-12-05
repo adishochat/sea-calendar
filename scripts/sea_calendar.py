@@ -631,6 +631,7 @@ def notify(title, message):
 # Kite windows come from the "יש משהו?" email alerts (goupwind.co.il), read from Gmail.
 HEBREW_WEEKDAYS = {"ראשון": 6, "שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5}
 ALERT_SUBJECT_RE = re.compile(r"^(יש רוח|עוד לא\s*[–—-]\s*אולי)\s*:\s*(.+?)\s+[–—-]\s+(היום|מחר|יום \S+)\s*$")
+ALERT_LINK_RE = re.compile(r"^https://(www\.)?goupwind\.co\.il(/|$)")   # only the app's own links go in events
 TIME_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})")
 
 
@@ -695,17 +696,18 @@ def parse_alert(msg, tz, sender_name):
             if not line.strip():
                 break
             details.append(line.strip())
-    link = re.search(r"https?://\S+", text)
+    link = next((u for u in re.findall(r"https?://\S+", text) if ALERT_LINK_RE.match(u)), None)
     return {"id": msg["id"], "level": level, "spot": spot, "date": date,
             "start": dt.datetime.combine(date, s_t, tz), "end": dt.datetime.combine(date, e_t, tz),
-            "details": details, "link": link.group(0) if link else None, "received": msg["received"]}
+            "details": details, "link": link, "received": msg["received"]}
 
 
 def wanted_kite_alerts(alerts, now, horizon_days):
     """The windows to show, from all recent alerts, applied oldest first:
     - a "yes" removes earlier "maybe" alerts for the same spot and date
     - a newer alert replaces an earlier one of the same level, spot and date whose hours overlap
-    Then only windows that have not ended and fall within today .. today+horizon_days are kept."""
+    Then only windows that have not ended, fall within today .. today+horizon_days, and lie at most horizon_days
+    after the alert arrived (the app's reach; anything further is a misread date) are kept."""
     seen, unique = set(), []
     for a in alerts:
         if a["id"] not in seen:
@@ -722,7 +724,10 @@ def wanted_kite_alerts(alerts, now, horizon_days):
         kept.append(a)
     today = now.date()
     last = today + dt.timedelta(days=horizon_days)
-    return sorted((k for k in kept if k["end"] > now and today <= k["date"] <= last), key=lambda k: k["start"])
+    def in_reach(k):
+        return 0 <= (k["date"] - k["received"].astimezone(now.tzinfo).date()).days <= horizon_days
+    return sorted((k for k in kept if k["end"] > now and today <= k["date"] <= last and in_reach(k)),
+                  key=lambda k: k["start"])
 
 
 AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar). אפשר למחוק אירוע – הוא לא יחזור."

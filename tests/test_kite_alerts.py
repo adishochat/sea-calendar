@@ -67,6 +67,17 @@ class ParseAlert(unittest.TestCase):
             self.assertIsNone(sc.parse_alert(m, TZ, "יש משהו?"))
 
 
+class AlertLinks(unittest.TestCase):
+    def test_only_app_links_are_kept(self):
+        text = body("✅", "יש רוח", "קיסריה", "היום", "16:00–17:00").replace(
+            "https://goupwind.co.il/spots/caesarea", "https://evil.example/x", 1)
+        a = sc.parse_alert(mail("יש רוח: קיסריה — היום", text, t(2026, 10, 22, 12)), TZ, "יש משהו?")
+        self.assertEqual(a["link"], "https://goupwind.co.il/spots/caesarea")
+        only_bad = text.replace("https://goupwind.co.il/spots/caesarea", "https://evil.example/y")
+        a = sc.parse_alert(mail("יש רוח: קיסריה — היום", only_bad, t(2026, 10, 22, 12)), TZ, "יש משהו?")
+        self.assertIsNone(a["link"])
+
+
 class ResolveDate(unittest.TestCase):
     def test_rules(self):
         r = sc.resolve_alert_date
@@ -123,6 +134,10 @@ class Wanted(unittest.TestCase):
         far = alert("f", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=4))
         edge = alert("e", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=3))
         self.assertEqual(ids(sc.wanted_kite_alerts([today, far, edge], t(2026, 12, 3, 20), 3)), ["e"])
+
+    def test_date_beyond_72h_of_arrival_dropped(self):   # received Wed 2.12, misread as Mon 7.12
+        bad = alert("b", "yes", 12, 14, t(2026, 12, 2, 12), day=dt.date(2026, 12, 7))
+        self.assertEqual(ids(sc.wanted_kite_alerts([bad], t(2026, 12, 5, 8), 3)), [])
 
     def test_same_message_twice_counted_once(self):
         a = alert("y", "yes", 12, 14, t(2026, 12, 1, 9))
