@@ -78,7 +78,8 @@ reconciles the calendar, the same way the swim sync does.
 **Parsing each alert** into: type (`yes` / `maybe`), spot, date, start, end, the two detail lines, and the link.
 - Date (builder's call, proposed): use the `D.M` from the HTML when present, with the year taken from the received
   date (Dec→Jan rollover handled). Otherwise use the received date in Asia/Jerusalem: `היום` = that day, `מחר` = +1,
-  a weekday name = the first such day on or after the received date. If both are present and disagree, `D.M` wins.
+  a weekday name = the first such day after the received date (the app says `היום` for the same day, so
+  "יום ראשון" received on a Sunday means next Sunday). If both are present and disagree, `D.M` wins.
 - An email that doesn't parse is skipped with a log line that gives its subject. It never raises.
 
 **Turning alerts into the wanted events**, processing alerts oldest first by received time:
