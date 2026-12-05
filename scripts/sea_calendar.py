@@ -17,11 +17,13 @@ Commands
 import argparse
 import copy
 import datetime as dt
+import html
 import http.server
 import json
 import math
 import os
 import plistlib
+import re
 import secrets
 import shlex
 import shutil
@@ -571,6 +573,81 @@ def notify(title, message):
     esc = lambda s: s.replace("\\", "\\\\").replace('"', '\\"')
     subprocess.run(["osascript", "-e", f'display notification "{esc(message)}" with title "{esc(title)}"'],
                    check=False)
+
+
+# --------------------------------------------------------------------------- kite alerts (email)
+
+# Kite windows come from the "יש משהו?" email alerts (goupwind.co.il), read from Gmail.
+HEBREW_WEEKDAYS = {"ראשון": 6, "שני": 0, "שלישי": 1, "רביעי": 2, "חמישי": 3, "שישי": 4, "שבת": 5}
+ALERT_SUBJECT_RE = re.compile(r"^(יש רוח|עוד לא\s*[–—-]\s*אולי)\s*:\s*(.+?)\s+[–—-]\s+(היום|מחר|יום \S+)\s*$")
+TIME_RANGE_RE = re.compile(r"(\d{1,2}:\d{2})\s*[–-]\s*(\d{1,2}:\d{2})")
+
+
+def resolve_alert_date(day_word, dm, received):
+    """The window's date. dm = (day, month) from the HTML wins; otherwise the day word is read relative to the
+    date the alert arrived. A weekday name means the first such day after that date (the app says היום for today)."""
+    if dm:
+        d, m = dm
+        try:
+            out = dt.date(received.year, m, d)
+        except ValueError:
+            return None
+        if out < received - dt.timedelta(days=180):
+            out = dt.date(received.year + 1, m, d)
+        return out
+    if day_word == "היום":
+        return received
+    if day_word == "מחר":
+        return received + dt.timedelta(days=1)
+    if day_word.startswith("יום "):
+        wd = HEBREW_WEEKDAYS.get(day_word[4:].strip())
+        if wd is None:
+            return None
+        return received + dt.timedelta(days=(wd - received.weekday() - 1) % 7 + 1)
+    return None
+
+
+def html_to_text(s):
+    return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", s or "")).split())
+
+
+def parse_alert(msg, tz, sender_name):
+    """One alert email -> Alert dict, or None if it is not a readable alert from the app."""
+    if (msg.get("from_name") or "").strip() != sender_name:
+        return None
+    m = ALERT_SUBJECT_RE.match((msg.get("subject") or "").strip())
+    if not m:
+        return None
+    level = "yes" if m.group(1) == "יש רוח" else "maybe"
+    spot, day_word = m.group(2).strip(), m.group(3)
+    text, html_text = msg.get("text") or "", html_to_text(msg.get("html"))
+    tm = TIME_RANGE_RE.search(text) or TIME_RANGE_RE.search(html_text)
+    if not tm:
+        return None
+    s_txt, e_txt = tm.group(1), tm.group(2)
+    try:
+        s_t = dt.datetime.strptime(s_txt, "%H:%M").time()
+        e_t = dt.datetime.strptime(e_txt, "%H:%M").time()
+    except ValueError:
+        return None
+    if e_t <= s_t:
+        return None
+    dmm = re.search(r"(\d{1,2})\.(\d{1,2})\s*·\s*" + re.escape(s_txt), html_text)
+    date = resolve_alert_date(day_word, (int(dmm.group(1)), int(dmm.group(2))) if dmm else None,
+                              msg["received"].astimezone(tz).date())
+    if date is None:
+        return None
+    details, lines = [], text.splitlines()
+    idx = next((i for i, line in enumerate(lines) if TIME_RANGE_RE.search(line)), None)
+    if idx is not None:
+        for line in lines[idx + 1:]:
+            if not line.strip():
+                break
+            details.append(line.strip())
+    link = re.search(r"https?://\S+", text)
+    return {"id": msg["id"], "level": level, "spot": spot, "date": date,
+            "start": dt.datetime.combine(date, s_t, tz), "end": dt.datetime.combine(date, e_t, tz),
+            "details": details, "link": link.group(0) if link else None, "received": msg["received"]}
 
 
 # --------------------------------------------------------------------------- commands
