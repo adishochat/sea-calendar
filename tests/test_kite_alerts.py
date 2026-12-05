@@ -129,5 +129,64 @@ class Wanted(unittest.TestCase):
         self.assertEqual(ids(sc.wanted_kite_alerts([a, dict(a)], NOW, 3)), ["y"])
 
 
+def run(cal, st, wanted, now=NOW, dry=False):
+    return sc.sync_kite_alerts(cal, "cal", sc.DEFAULT_CONFIG, st, wanted, now, 3, dry)
+
+
+class KiteSync(unittest.TestCase):
+    def test_inserts_marked_free_event(self):
+        cal, st = FakeCal(), {"calendar_id": None, "created": {}, "dismissed": []}   # old state shape
+        a = alert("y", "yes", 12, 14, t(2026, 12, 1, 12))
+        a["details"] = ["17.2 קשר"]
+        a["link"] = "https://x"
+        self.assertEqual([c["type"] for c in run(cal, st, [a])], ["added"])
+        e = next(iter(cal.events.values()))
+        self.assertEqual((e["summary"], e["colorId"], e["location"], e["transparency"]),
+                         ("🪁 קייט – יש רוח", "10", "קיסריה", "transparent"))
+        self.assertEqual(e["extendedProperties"]["private"],
+                         {"seaCal": "1", "kind": "kite_alert", "level": "yes", "date": "2026-12-03", "alertId": "y"})
+        self.assertIn("17.2 קשר", e["description"])
+        self.assertIn("https://x", e["description"])
+        self.assertEqual(st["kite_created"], {e["id"]: "y|2026-12-03"})
+
+    def test_idempotent_and_replacement(self):
+        cal, st = FakeCal(), {}
+        m = alert("m", "maybe", 9, 10, t(2026, 12, 1, 9))
+        run(cal, st, [m])
+        self.assertEqual(run(cal, st, [m]), [])
+        y = alert("y", "yes", 12, 14, t(2026, 12, 1, 12))
+        self.assertEqual(sorted(c["type"] for c in run(cal, st, [y])), ["added", "removed"])
+        self.assertEqual([e["summary"] for e in cal.events.values()], ["🪁 קייט – יש רוח"])
+
+    def test_user_deletion_respected_newer_alert_allowed(self):
+        cal, st = FakeCal(), {}
+        run(cal, st, [alert("y", "yes", 12, 14, t(2026, 12, 1, 9))])
+        cal.events.clear()
+        self.assertEqual(run(cal, st, [alert("y", "yes", 12, 14, t(2026, 12, 1, 9))]), [])
+        self.assertIn("y|2026-12-03", st["kite_dismissed"])
+        self.assertEqual([c["type"] for c in run(cal, st, [alert("y2", "yes", 15, 16, t(2026, 12, 1, 12))])],
+                         ["added"])
+
+    def test_swim_old_kite_and_ended_events_untouched(self):
+        cal, st = FakeCal(), {}
+        for eid, kind in (("s", "swim"), ("k", "kite")):
+            cal.events[eid] = {"id": eid, "summary": kind, "start": {"dateTime": t(2026, 12, 3, 10).isoformat()},
+                               "end": {"dateTime": t(2026, 12, 3, 11).isoformat()},
+                               "extendedProperties": {"private": {"seaCal": "1", "kind": kind, "date": "2026-12-03"}}}
+        run(cal, st, [alert("y", "yes", 12, 14, t(2026, 12, 1, 9))])
+        self.assertEqual(run(cal, st, [], now=t(2026, 12, 3, 15)), [])     # kite event ended: kept, not deleted
+        self.assertEqual(sorted(cal.events), ["e1", "k", "s"])
+
+    def test_dry_run_changes_nothing(self):
+        cal, st = FakeCal(), {}
+        self.assertEqual([c["type"] for c in run(cal, st, [alert("y", "yes", 12, 14, t(2026, 12, 1, 9))], dry=True)],
+                         ["added"])
+        self.assertEqual((cal.events, cal.calls), ({}, []))
+
+    def test_describe_change_says_kite(self):
+        c = {"type": "added", "kind": "kite_alert", "date": THU, "window": alert("y", "yes", 12, 14, NOW)}
+        self.assertEqual(sc.describe_change(c), "03/12 קייט: נוסף 12:00-14:00")
+
+
 if __name__ == "__main__":
     unittest.main()

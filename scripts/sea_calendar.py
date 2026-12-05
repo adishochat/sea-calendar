@@ -72,7 +72,8 @@ DEFAULT_CONFIG = {
     # When two wind sources disagree: keep the window but mark it "one source only"
     "include_partial": True,
     "calendar": {"calendar_name": "תחזית ים", "calendar_id": None},
-    "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)"},
+    "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
+               "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי"},
     "event_status": "tentative",
     "notify": True,
     "schedule": {
@@ -89,7 +90,7 @@ CAL_API = "https://www.googleapis.com/calendar/v3"
 
 # Kite was dropped 2026-12-04. Old kite events in the calendar are left alone: sync only looks at these kinds.
 KIND_ORDER = ("swim",)
-COLORS = {"swim": "7"}
+COLORS = {"swim": "7", "kite_yes": "10", "kite_maybe": "5"}   # 10 green, 5 yellow (Google colorId)
 HOUR = dt.timedelta(hours=1)
 
 
@@ -369,7 +370,7 @@ def event_description(cfg, w):
              "single": ""}
     if notes[w["level"]]:
         lines.append(notes[w["level"]])
-    lines.append("נוצר ומתעדכן אוטומטית (sea-calendar). אפשר למחוק אירוע – הוא לא יחזור.")
+    lines.append(AUTO_NOTE)
     return "\n".join(lines)
 
 
@@ -557,7 +558,7 @@ def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False):
 
 def describe_change(c):
     d = c["date"].strftime("%d/%m")
-    kind = "שחייה"
+    kind = "קייט" if c.get("kind") == "kite_alert" else "שחייה"
     if c["type"] == "removed":
         e = c["event"]
         return f"{d} {kind}: בוטל החלון {ev_time(e, 'start').strftime('%H:%M')}-{ev_time(e, 'end').strftime('%H:%M')}"
@@ -672,6 +673,82 @@ def wanted_kite_alerts(alerts, now, horizon_days):
     today = now.date()
     last = today + dt.timedelta(days=horizon_days)
     return sorted((k for k in kept if k["end"] > now and today <= k["date"] <= last), key=lambda k: k["start"])
+
+
+AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar). אפשר למחוק אירוע – הוא לא יחזור."
+
+
+def kite_event_body(cfg, a):
+    key = "kite_" + a["level"]
+    lines = list(a["details"])
+    if a["link"]:
+        lines.append(a["link"])
+    lines.append(f"התראה התקבלה {a['received'].strftime('%d/%m %H:%M')}")
+    lines.append(AUTO_NOTE)
+    tz = cfg["timezone"]
+    return {
+        "summary": cfg["titles"][key],
+        "description": "\n".join(lines),
+        "location": a["spot"],
+        "start": {"dateTime": a["start"].isoformat(), "timeZone": tz},
+        "end": {"dateTime": a["end"].isoformat(), "timeZone": tz},
+        "transparency": "transparent",
+        "status": cfg["event_status"],
+        "colorId": COLORS[key],
+        "reminders": {"useDefault": False},
+        "extendedProperties": {"private": {"seaCal": "1", "kind": "kite_alert", "level": a["level"],
+                                           "date": a["date"].isoformat(), "alertId": a["id"]}},
+    }
+
+
+def sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, horizon_days, dry_run=False):
+    """Make the kite_alert events from today .. today+horizon_days match `wanted` (one event per alert).
+    Never touches other kinds. An event the user deleted is not recreated from the same alert; events that
+    already ended are left alone. Returns change dicts like sync_calendar."""
+    created = state.setdefault("kite_created", {})
+    dismissed = state.setdefault("kite_dismissed", [])
+    today = now.date()
+    tmin = dt.datetime.combine(today, dt.time(0), now.tzinfo)
+    tmax = dt.datetime.combine(today + dt.timedelta(days=horizon_days + 1), dt.time(0), now.tzinfo)
+    existing = [e for e in cal.list_managed(cal_id, tmin, tmax)
+                if e.get("extendedProperties", {}).get("private", {}).get("kind") == "kite_alert"]
+    live_ids = {e["id"] for e in existing}
+    first, last = today.isoformat(), (today + dt.timedelta(days=horizon_days)).isoformat()
+
+    if not dry_run:
+        for eid, sig in list(created.items()):
+            if first <= sig.split("|")[1] <= last and eid not in live_ids:
+                if sig not in dismissed:
+                    dismissed.append(sig)
+                del created[eid]
+
+    by_alert = {e["extendedProperties"]["private"].get("alertId"): e for e in existing}
+    changes, wanted_ids = [], {a["id"] for a in wanted}
+    for a in wanted:
+        body, sig = kite_event_body(cfg, a), f"{a['id']}|{a['date'].isoformat()}"
+        e = by_alert.get(a["id"])
+        if e:
+            moved = ev_time(e, "start") != a["start"] or ev_time(e, "end") != a["end"]
+            if moved or any(e.get(k) != body[k] for k in ("summary", "description", "location")):
+                if not dry_run:
+                    cal.patch(cal_id, e["id"], body)
+                changes.append({"type": "moved" if moved else "details", "kind": "kite_alert",
+                                "date": a["date"], "window": a})
+        elif sig not in dismissed and a["end"] > now:
+            if not dry_run:
+                created[cal.insert(cal_id, body)["id"]] = sig
+            changes.append({"type": "added", "kind": "kite_alert", "date": a["date"], "window": a})
+    for e in existing:
+        if e["extendedProperties"]["private"].get("alertId") in wanted_ids or ev_time(e, "end") <= now:
+            continue
+        if not dry_run:
+            cal.delete(cal_id, e["id"])
+            created.pop(e["id"], None)
+        changes.append({"type": "removed", "kind": "kite_alert",
+                        "date": dt.date.fromisoformat(e["extendedProperties"]["private"]["date"]), "event": e})
+    if not dry_run:
+        state["kite_dismissed"] = [x for x in dismissed if x.split("|")[1] >= first]
+    return changes
 
 
 # --------------------------------------------------------------------------- commands
