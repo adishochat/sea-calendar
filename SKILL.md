@@ -1,11 +1,11 @@
 ---
 name: sea-conditions-calendar
-description: Puts swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, swim forecast events, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the swim thresholds (wind knots, wave height, hours), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
+description: Puts swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), plus kite windows from the "יש משהו?" email alerts (יש רוח / עוד לא – אולי) read from Gmail, and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, swim forecast events, kite alert events, "יש משהו?" alerts, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the swim thresholds (wind knots, wave height, hours), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
 ---
 
 # Sea conditions calendar
 
-A small Python tool (`scripts/sea_calendar.py`, standard library only) that runs **on the user's Mac**, reads the forecast, decides when the sea suits swimming, and writes tentative events to a dedicated Google Calendar.
+A small Python tool (`scripts/sea_calendar.py`, standard library only) that runs **on the user's Mac** (or their Linux server), reads the forecast, decides when the sea suits swimming, and writes tentative events to a dedicated Google Calendar. It also reads the user's kite alert emails from Gmail and puts those windows in the same calendar.
 
 The user writes Hebrew. Reply in Hebrew and keep jargon light (say "הגדרות" rather than "config JSON" unless they use the term first).
 
@@ -24,9 +24,22 @@ Defaults (all editable in `~/.sea-calendar/config.json`):
 | Minimum window | 60 minutes |
 | Place | Dor beach, wind point 32.614, 34.910; wave point 32.62, 34.88 (slightly offshore so the grid cell is sea) |
 
-Swim only: the kite estimate was dropped on 2026-12-04. A `kite` key left in an old `config.json` is ignored. Kite events already in the calendar are neither updated nor deleted by the tool; the user removes them by hand if they want.
+The tool's own kite estimate was dropped on 2026-12-04: a `kite` key left in an old `config.json` is ignored, and leftover estimate events (marker `kind: "kite"`) are neither updated nor deleted. Kite windows now come from email alerts (next section).
 
 **Sources.** Open-Meteo gives waves and wind. Windguru WRF-9 can be added as a second wind source (see `references/windguru.md`); it is off by default because Windguru has no documented public API and the endpoint is unverified. With two wind sources, a window where both pass is plain; a window where only one passes is kept but the title gets " (מקור אחד)" and the description says so. A source that has no data for an hour is not counted as disagreeing.
+
+## Kite windows from email alerts
+
+The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Every `sync` run (all three modes) reads the last 4 days of them, read-only, and keeps matching events in the same calendar.
+
+- Two types: "יש רוח" (title `🪁 קייט – יש רוח`, green) and "עוד לא – אולי" (title `🪁 קייט – אולי`, yellow). Location is the spot (e.g. קיסריה); the description has the wind lines from the email and the link.
+- The app alerts up to 72 hours ahead, so kite events cover today through +3 days.
+- A "יש רוח" for a day removes that day's earlier "אולי" events for the same spot, even if the hours differ. A newer alert of the same type with overlapping hours replaces the older one. Other windows stay.
+- New alerts show up at the next scheduled run (06:00, 20:00, Sunday 08:00). An alert at noon for the same afternoon appears only at 20:00: the user chose this over a separate hourly run.
+- Emails are matched by the sender name "יש משהו?" and the subject format, not by address (it changed once). Forwarded copies are ignored. Gmail is never modified.
+- A deleted kite event is not recreated from the same alert; a newer alert for that day can create a new one.
+- Gmail problems never fail the run: the log says `warning: kite alerts skipped: ...` and the swim part runs as usual. `Gmail access missing` means the Gmail API is not enabled in the Cloud project or the sign-in predates Gmail access: enable it and run `auth` again (google-setup.md), then copy `token.json` to the server if it runs there.
+- `check` also prints the alerts it read and the kite events that would result.
 
 ## Runs and what they do to the calendar
 
@@ -62,6 +75,7 @@ If the session is linked to the user's computer and file tools for it are availa
 The same script runs on any Linux box with Python 3.9+ and cron (tested logic only; the user's server is an Oracle Cloud Always Free VM, Oracle Linux 9, user `opc`). Why a server: the Mac must be awake at run time, a server does not.
 
 1. Copy the current `sea_calendar.py`, `config.json`, `client_secret.json` and `token.json` from the Mac's `~/.sea-calendar/` to the same folder on the server with `scp`. Do the Google sign-in (`auth`) on the Mac, because it needs a browser; the refresh token works from any machine. Do not copy `state.json`.
+   After any later `auth` on the Mac (for example to add Gmail access), copy the new `token.json` again.
 2. On the server: `python3 ~/.sea-calendar/sea_calendar.py check` to confirm it can reach Open-Meteo, then `install-schedule`. On Linux this writes a managed block into the user's crontab.
 3. The cron lines fire **hourly** and the script itself only acts at the configured local hour (`--only-hour`, `--only-weekday`). That is deliberate: it makes the server's timezone, cron's `CRON_TZ` support and Israel's clock change irrelevant.
 4. If `crontab` is missing: `sudo dnf install -y cronie && sudo systemctl enable --now crond` (Oracle Linux) or `sudo apt install cron` (Ubuntu).
@@ -79,6 +93,7 @@ Edit `~/.sea-calendar/config.json`; only keys that differ from the defaults need
 - another beach: `location` (lat/lon for wind, `wave_lat`/`wave_lon` slightly offshore). Several beaches need a second config and a second calendar name; the tool handles one location per config
 - run times: `schedule`, then `install-schedule` again
 - hide partial-agreement windows: `include_partial: false`
+- kite alerts: `kite_alerts.enabled` (false turns them off), `lookback_days` (4), `horizon_days` (3), `sender_name`, `query` (Gmail search, without `newer_than`)
 
 After a change, `check` shows the effect without touching the calendar.
 
@@ -93,5 +108,5 @@ After a change, `check` shows the effect without touching the calendar.
 ## Files
 
 - `scripts/sea_calendar.py`: the whole tool (`init`, `auth`, `check`, `sync`, `install-schedule`, `uninstall-schedule`)
-- `references/google-setup.md`: one-time Google Calendar access (Hebrew)
+- `references/google-setup.md`: one-time Google Calendar and Gmail access (Hebrew)
 - `references/windguru.md`: enabling the optional WRF-9 source

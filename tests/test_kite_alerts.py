@@ -242,5 +242,43 @@ class GmailRead(unittest.TestCase):
         fake.search.assert_called_once_with('subject:("יש רוח" OR "עוד לא") newer_than:4d')
 
 
+class KiteInSync(StatusFile):
+    def test_gmail_failure_does_not_fail_sync(self):
+        self.alerts.side_effect = RuntimeError(sc.GMAIL_ACCESS_HELP)
+        self.sync()
+        self.assertTrue(self.status()["ok"])
+        self.assertEqual(self.status()["eventsThisWeek"], 1)
+
+    def test_alert_becomes_event_and_swim_count_unchanged(self):
+        d = self.day
+        self.alerts.return_value = [{"id": "y", "level": "yes", "spot": "קיסריה", "date": d,
+                                     "start": dt.datetime.combine(d, dt.time(12), TZ),
+                                     "end": dt.datetime.combine(d, dt.time(14), TZ),
+                                     "details": [], "link": None, "received": dt.datetime.now(TZ)}]
+        self.sync()
+        kinds = sorted(e["extendedProperties"]["private"]["kind"] for e in self.cal.events.values())
+        self.assertEqual(kinds, ["kite_alert", "swim"])
+        self.assertEqual(self.status()["eventsThisWeek"], 1)
+
+    def test_disabled_does_not_read_gmail(self):
+        with mock.patch.object(sc, "load_config", lambda: cfg(notify=False, kite_alerts={"enabled": False})):
+            self.sync()
+        self.alerts.assert_not_called()
+
+
+class KiteCheck(unittest.TestCase):
+    def test_prints_alerts_and_wanted_windows(self):
+        import io
+        from contextlib import redirect_stdout
+        a = alert("y", "yes", 12, 14, t(2026, 12, 1, 12, 1))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            sc.print_kite_check([a], [a])
+        out = buf.getvalue()
+        self.assertIn("התראות קייט מ-Gmail", out)
+        self.assertIn("ייכנסו ליומן", out)
+        self.assertEqual(out.count("קיסריה 03/12 12:00-14:00"), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

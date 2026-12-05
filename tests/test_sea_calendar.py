@@ -207,7 +207,8 @@ class StatusFile(unittest.TestCase):
         self.day = dt.datetime.now(TZ).date() + dt.timedelta(days=1)
         self.fetch = mock.Mock(return_value=make_data({h: 5 for h in range(6, 19)},
                                                       {h: 0.2 for h in range(24)}, day=self.day))
-        for target, value in [("STATUS_PATH", self.path), ("fetch_all", self.fetch),
+        self.alerts = mock.Mock(return_value=[])
+        for target, value in [("STATUS_PATH", self.path), ("fetch_all", self.fetch), ("fetch_alerts", self.alerts),
                               ("GCal", lambda: self.cal), ("load_config", lambda: cfg(notify=False)),
                               ("load_state", new_state), ("save_state", lambda s: None)]:
             p = mock.patch.object(sc, target, value)

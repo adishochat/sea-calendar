@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 sea_calendar.py - find swim windows from wave + wind forecasts and keep them in a
-Google Calendar. Each real sync run also writes status.json next to this script.
+Google Calendar, together with kite windows from the "יש משהו?" email alerts in Gmail
+(read-only). Each real sync run also writes status.json next to this script.
 
 Standard library only (Python 3.9+), so it runs on a stock Mac with no installs.
 
@@ -850,6 +851,35 @@ def fetch_alerts(cfg, now):
     return out
 
 
+def kite_step(cfg, cal, cal_id, state, now, dry_run):
+    """Kite windows from Gmail alerts. Any failure is a warning only: the swim sync must not depend on Gmail."""
+    ka = cfg["kite_alerts"]
+    if not ka.get("enabled"):
+        return []
+    try:
+        wanted = wanted_kite_alerts(fetch_alerts(cfg, now), now, ka["horizon_days"])
+        return sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, ka["horizon_days"], dry_run=dry_run)
+    except Exception as e:
+        log(f"warning: kite alerts skipped: {e}")
+        return []
+
+
+def print_kite_check(alerts, wanted):
+    def line(a):
+        return f"{a['spot']} {a['date'].strftime('%d/%m')} {a['start'].strftime('%H:%M')}-{a['end'].strftime('%H:%M')}"
+    level = {"yes": "יש רוח", "maybe": "אולי"}
+    print("\nהתראות קייט מ-Gmail")
+    if not alerts:
+        print("  אין התראות")
+    for a in sorted(alerts, key=lambda a: a["received"]):
+        print(f"  {a['received'].strftime('%d/%m %H:%M')}  {level[a['level']]:7} {line(a)}")
+    print("ייכנסו ליומן")
+    if not wanted:
+        print("  אין")
+    for a in wanted:
+        print(f"  {level[a['level']]:7} {line(a)}")
+
+
 # --------------------------------------------------------------------------- commands
 
 def dates_for_mode(cfg, mode, today):
@@ -898,6 +928,14 @@ def cmd_check(args):
     dates = [today + dt.timedelta(days=i) for i in range(n)]
     data = fetch_all(cfg)
     print_check(cfg, data, evaluate(cfg, data, dates), dates, hourly=args.hourly)
+    ka = cfg["kite_alerts"]
+    if ka.get("enabled"):
+        now = dt.datetime.now(tz)
+        try:
+            alerts = fetch_alerts(cfg, now)
+            print_kite_check(alerts, wanted_kite_alerts(alerts, now, ka["horizon_days"]))
+        except Exception as e:
+            print(f"! kite alerts: {e}")
 
 
 def should_run(now, only_hour=None, only_weekday=None):
@@ -946,6 +984,7 @@ def run_sync(args, cfg, now):
     cal = GCal()
     cal_id = cal.ensure_calendar(cfg, state)
     changes = sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=args.dry_run)
+    changes += kite_step(cfg, cal, cal_id, state, now, args.dry_run)
     if not args.dry_run:
         save_state(state)
     upcoming = [w for w in windows if w["kind"] == "swim" and w["end"] > now]

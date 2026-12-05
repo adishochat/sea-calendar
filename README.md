@@ -1,11 +1,14 @@
 # sea-calendar
 
 Puts **swimming** windows into Google Calendar from sea forecasts
-(wind, waves, daylight), by default for Dor beach (חוף דור), Israel.
+(wind, waves, daylight), by default for Dor beach (חוף דור), Israel,
+and **kite** windows from the "יש משהו?" email alerts in Gmail.
 
 - A week-ahead estimate (Sundays), a daily re-check of today, and an evening re-check of tomorrow.
 - Swim: waves up to 0.4 m and wind up to 10 kn. Daylight only. All configurable. (The kite estimate was dropped;
   kite events already in the calendar are left as they are.)
+- Kite: every sync reads the "יש רוח" / "עוד לא – אולי" alerts from Gmail (read-only, last 4 days) and keeps
+  matching events for today through +3 days. A "יש רוח" replaces that day's "אולי". Gmail problems only log a warning.
 - Wind and waves from Open-Meteo; optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
 - Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`)
@@ -22,6 +25,9 @@ python3 ~/.sea-calendar/sea_calendar.py check --hourly
 python3 ~/.sea-calendar/sea_calendar.py sync --mode week --dry-run
 python3 ~/.sea-calendar/sea_calendar.py install-schedule
 ```
+
+Upgrading from a version without kite alerts: enable the Gmail API in your Cloud project and run `auth` again
+(see `references/google-setup.md`).
 
 Settings live in `~/.sea-calendar/config.json`; only keys that differ from the defaults are needed.
 Running on a Linux server instead of a laptop: see `SKILL.md`.
