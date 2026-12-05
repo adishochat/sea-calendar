@@ -49,6 +49,8 @@ forwarding and no @shochat.app address (the user dropped that idea).
 
   ("אולי" alerts start with `🟡 עוד לא – אולי · …`.)
 - The plain-text body gives only the day name. The HTML part also has the date (`יום ראשון 6.12 · 12:00–14:00`).
+- The app alerts only up to 72 hours ahead (user, 2026-12-05). So a window is at most today+3, and an alert
+  older than about 3 days can't describe an upcoming window.
 - The app never sends a cancellation. An upgrade can change the hours: on 1.12 an "אולי" for Thursday 09:00–10:00
   arrived at 09:01, then a "יש רוח" for Thursday 12:00–14:00 at 12:01.
 
@@ -70,23 +72,24 @@ signs in again, the token lacks the scope. The Gmail step then logs one clear wa
 Gmail") and skips.
 
 **Finding alerts.** Every `sync` run (all modes) searches Gmail with
-`subject:("יש רוח" OR "עוד לא") newer_than:8d`. It keeps messages whose sender display name is "יש משהו?" and whose
+`subject:("יש רוח" OR "עוד לא") newer_than:4d`. It keeps messages whose sender display name is "יש משהו?" and whose
 subject matches the format above. It reads each match in full (plain text, plus the HTML part for the date). No
-"already processed" list is kept: each run rebuilds the wanted kite events from all alerts of the last 8 days and
+"already processed" list is kept: each run rebuilds the wanted kite events from all alerts of the last 4 days and
 reconciles the calendar, the same way the swim sync does.
 
 **Parsing each alert** into: type (`yes` / `maybe`), spot, date, start, end, the two detail lines, and the link.
 - Date (builder's call, proposed): use the `D.M` from the HTML when present, with the year taken from the received
   date (Dec→Jan rollover handled). Otherwise use the received date in Asia/Jerusalem: `היום` = that day, `מחר` = +1,
-  a weekday name = the first such day after the received date (the app says `היום` for the same day, so
-  "יום ראשון" received on a Sunday means next Sunday). If both are present and disagree, `D.M` wins.
+  a weekday name = the first such day after the received date (the app says `היום` for the same day, so a weekday name
+  means +2 or +3 days). A date that comes out beyond today+3 is dropped by the horizon rule below. If both are
+  present and disagree, `D.M` wins.
 - An email that doesn't parse is skipped with a log line that gives its subject. It never raises.
 
 **Turning alerts into the wanted events**, processing alerts oldest first by received time:
 - A "יש רוח" alert removes every earlier "אולי" for the same spot and date (the user's choice, 2026-12-05).
 - A newer alert whose hours overlap an earlier alert of the same type, spot and date replaces it.
 - Everything else is kept, so a day can have several windows.
-- Only windows that haven't ended and fall within today … today+7 are kept.
+- Only windows that haven't ended and fall within today … today+3 are kept.
 
 **Events.** Same calendar, and the same tentative / free / no-reminders settings as the swim events.
 - Titles: `🪁 קייט – יש רוח` and `🪁 קייט – אולי` (in `titles`, editable). Each type gets its own color.
@@ -96,7 +99,7 @@ reconciles the calendar, the same way the swim sync does.
 - Marker: `seaCal: "1"`, `kind: "kite_alert"`, `level: yes|maybe`, `date`. The new kind keeps old `kind: "kite"`
   events out of reach.
 
-**Reconciling** works as in `sync_calendar`, for kind `kite_alert` over today … today+7: add, move, retitle or delete
+**Reconciling** works as in `sync_calendar`, for kind `kite_alert` over today … today+3: add, move, retitle or delete
 to match the wanted set. Events that already ended are left alone.
 
 **User deletions.** A deleted kite event is not recreated from the same alert. A newer alert for that day can
@@ -107,7 +110,8 @@ dismissals by the alert's message id).
 
 **Config:** a new `kite_alerts` block.
 - `enabled` (default true)
-- `lookback_days` (8)
+- `lookback_days` (4)
+- `horizon_days` (3)
 - `sender_name` ("יש משהו?")
 - `query` (the Gmail search above)
 

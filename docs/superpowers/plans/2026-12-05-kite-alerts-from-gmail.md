@@ -40,8 +40,8 @@
    already-ended event whose alert is gone. Covered in Tasks 2 and 3.
 4. **RFC 2047-encoded `From` / `Subject` headers** (`=?UTF-8?B?…?=`) still match the sender name and subject
    format. Covered in Task 4.
-5. **A weekday-name alert received on that same weekday** ("יום ראשון" sent on a Sunday, with no HTML date)
-   resolves to next week. Covered in Task 1.
+5. **A date that resolves beyond the app's 72-hour reach** (a misread weekday, a wrong `D.M`) is dropped, not
+   put in the calendar a week out. Covered in Tasks 1 and 2.
 
 ## Shared data shapes
 
@@ -147,7 +147,7 @@ def test_rules(self):
     self.assertEqual(r("היום", None, dt.date(2026, 12, 4)), dt.date(2026, 12, 4))
     self.assertEqual(r("מחר", None, dt.date(2026, 12, 31)), dt.date(2027, 1, 1))
     self.assertEqual(r("יום חמישי", None, dt.date(2026, 12, 1)), dt.date(2026, 12, 3))
-    self.assertEqual(r("יום חמישי", None, dt.date(2026, 12, 3)), dt.date(2026, 12, 10))   # same weekday → next week
+    self.assertEqual(r("יום חמישי", None, dt.date(2026, 12, 3)), dt.date(2026, 12, 10))   # same weekday → next week; Task 2 drops it (beyond +3)
     self.assertEqual(r("יום שישי", (2, 1), dt.date(2026, 12, 30)), dt.date(2027, 1, 2))   # year rollover
     self.assertEqual(r("מחר", (6, 12), dt.date(2026, 12, 4)), dt.date(2026, 12, 6))       # D.M wins
     self.assertIsNone(r("בקרוב", None, dt.date(2026, 12, 4)))
@@ -224,35 +224,35 @@ ids = lambda xs: [a["id"] for a in xs]
 ```python
 def test_yes_removes_earlier_maybe_same_day(self):   # the Thursday case from the spec
     w = sc.wanted_kite_alerts([alert("m", "maybe", 9, 10, t(2026, 12, 1, 9, 1)),
-                               alert("y", "yes", 12, 14, t(2026, 12, 1, 12, 1))], NOW, 7)
+                               alert("y", "yes", 12, 14, t(2026, 12, 1, 12, 1))], NOW, 3)
     self.assertEqual(ids(w), ["y"])
 
 def test_later_maybe_does_not_remove_yes(self):
     w = sc.wanted_kite_alerts([alert("y", "yes", 12, 14, t(2026, 12, 1, 9)),
-                               alert("m", "maybe", 15, 16, t(2026, 12, 1, 12))], NOW, 7)
+                               alert("m", "maybe", 15, 16, t(2026, 12, 1, 12))], NOW, 3)
     self.assertEqual(ids(w), ["y", "m"])
 
 def test_overlapping_same_type_newer_wins_separate_ones_stay(self):
     w = sc.wanted_kite_alerts([alert("a", "yes", 12, 14, t(2026, 12, 1, 9)),
                                alert("b", "yes", 13, 15, t(2026, 12, 1, 10)),
-                               alert("c", "yes", 16, 17, t(2026, 12, 1, 11))], NOW, 7)
+                               alert("c", "yes", 16, 17, t(2026, 12, 1, 11))], NOW, 3)
     self.assertEqual(ids(w), ["b", "c"])
 
 def test_other_spot_or_day_unaffected(self):
     w = sc.wanted_kite_alerts([alert("m1", "maybe", 9, 10, t(2026, 12, 1, 9), spot="בת ים"),
                                alert("m2", "maybe", 9, 10, t(2026, 12, 1, 9), day=dt.date(2026, 12, 4)),
-                               alert("y", "yes", 12, 14, t(2026, 12, 1, 12))], NOW, 7)
+                               alert("y", "yes", 12, 14, t(2026, 12, 1, 12))], NOW, 3)
     self.assertEqual(ids(w), ["m1", "y", "m2"])
 
 def test_ended_and_out_of_horizon_dropped(self):
     today = alert("x", "yes", 12, 14, t(2026, 12, 3, 9), day=THU)
-    far = alert("f", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=8))
-    edge = alert("e", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=7))
-    self.assertEqual(ids(sc.wanted_kite_alerts([today, far, edge], t(2026, 12, 3, 20), 7)), ["e"])
+    far = alert("f", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=4))
+    edge = alert("e", "yes", 12, 14, t(2026, 12, 3, 9), day=THU + dt.timedelta(days=3))
+    self.assertEqual(ids(sc.wanted_kite_alerts([today, far, edge], t(2026, 12, 3, 20), 3)), ["e"])
 
 def test_same_message_twice_counted_once(self):
     a = alert("y", "yes", 12, 14, t(2026, 12, 1, 9))
-    self.assertEqual(ids(sc.wanted_kite_alerts([a, dict(a)], NOW, 7)), ["y"])
+    self.assertEqual(ids(sc.wanted_kite_alerts([a, dict(a)], NOW, 3)), ["y"])
 ```
 
 - [ ] **Step 2: Run the tests to make sure they fail**
@@ -317,7 +317,7 @@ git commit -m "feat: pick kite windows from alerts (yes replaces maybe)"
 - [ ] **Step 1: Write the failing tests** (class `KiteSync`)
 
 Use `alert()` from Task 2 with `NOW = t(2026, 12, 1, 13)`. `run = lambda cal, st, wanted, now=NOW, dry=False:
-sc.sync_kite_alerts(cal, "cal", sc.DEFAULT_CONFIG, st, wanted, now, 7, dry)`.
+sc.sync_kite_alerts(cal, "cal", sc.DEFAULT_CONFIG, st, wanted, now, 3, dry)`.
 
 ```python
 def test_inserts_marked_free_event(self):
@@ -430,7 +430,7 @@ git commit -m "feat: keep kite alert events in the calendar"
     `nextPageToken`, `maxResults=100`) and `get(msg_id: str) -> dict` (`format=full`).
   - `gmail_message_to_input(raw: dict, tz: ZoneInfo) -> MailMessage`
   - `fetch_alerts(cfg: dict, now: datetime) -> list[Alert]`
-  - `DEFAULT_CONFIG["kite_alerts"] = {"enabled": True, "lookback_days": 8, "horizon_days": 7,
+  - `DEFAULT_CONFIG["kite_alerts"] = {"enabled": True, "lookback_days": 4, "horizon_days": 3,
     "sender_name": "יש משהו?", "query": 'subject:("יש רוח" OR "עוד לא")'}`
 
 - [ ] **Step 1: Write the failing tests** (class `GmailRead`)
@@ -477,7 +477,7 @@ def test_fetch_alerts_parses_and_skips(self):
     with mock.patch.object(sc, "Gmail", return_value=fake):
         alerts = sc.fetch_alerts(sc.DEFAULT_CONFIG, t(2026, 12, 4, 20))
     self.assertEqual([(a["id"], a["date"]) for a in alerts], [("abc", dt.date(2026, 12, 6))])
-    fake.search.assert_called_once_with('subject:("יש רוח" OR "עוד לא") newer_than:8d')
+    fake.search.assert_called_once_with('subject:("יש רוח" OR "עוד לא") newer_than:4d')
 ```
 
 - [ ] **Step 2: Run the tests to make sure they fail**
