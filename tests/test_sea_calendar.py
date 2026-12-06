@@ -218,7 +218,7 @@ class StatusFile(unittest.TestCase):
 
     def sync(self, **kw):
         import argparse
-        args = dict(mode="tomorrow", dry_run=False, only_hour=None, only_weekday=None, jitter_minutes=None)
+        args = dict(mode="tomorrow", dry_run=False, only_hour=None, only_weekday=None, scheduled=False)
         args.update(kw)
         sc.cmd_sync(argparse.Namespace(**args))
 
@@ -246,14 +246,19 @@ class StatusFile(unittest.TestCase):
         self.assertEqual((s["ok"], s["nextSwimWindow"], s["eventsThisWeek"]), (False, None, 0))
         self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
 
-    def test_jitter_waits_before_the_run_but_not_for_dry_run_or_gated(self):
+    def test_scheduled_week_run_waits_but_manual_dry_and_gated_do_not(self):
         from unittest import mock
+        hour = dt.datetime.now(TZ).hour
         with mock.patch.object(sc.time, "sleep") as sleep, mock.patch.object(sc.random, "randint", return_value=1234):
-            self.sync(only_hour=(dt.datetime.now(TZ).hour + 1) % 24, jitter_minutes=105)
-            self.sync(dry_run=True, jitter_minutes=105)
+            self.sync(mode="week", only_hour=(hour + 1) % 24)        # gated out
+            self.sync(mode="week", dry_run=True, only_hour=hour)     # dry run
+            self.sync(mode="week")                                   # manual
+            self.sync(mode="tomorrow", only_hour=hour)               # scheduled, but no delay configured
             sleep.assert_not_called()
-            self.sync(jitter_minutes=105)
+            self.sync(mode="week", only_hour=hour)                   # cron, existing crontab line
             sleep.assert_called_once_with(1234)
+            self.sync(mode="week", scheduled=True)                   # launchd
+            self.assertEqual(sleep.call_count, 2)
         self.assertTrue(self.status()["ok"])
 
     def test_not_written_when_gated_or_dry_run(self):
@@ -276,10 +281,9 @@ class CronAndGate(unittest.TestCase):
         blk = sc.cron_block(cfg(), "/home/u/.sea-calendar/sea_calendar.py", "/usr/bin/python3", "/home/u/.sea-calendar/logs")
         lines = [l for l in blk.splitlines() if not l.startswith("#")]
         self.assertEqual(len(lines), 3)
-        self.assertIn("--mode week --only-hour 8 --only-weekday 0 --jitter-minutes 105", lines[0])
-        self.assertTrue(lines[0].startswith("15 * * * * "))
+        self.assertIn("--mode week --only-hour 8 --only-weekday 0 >>", lines[0])   # unchanged: no reinstall needed
+        self.assertTrue(lines[0].startswith("0 * * * * "))
         self.assertIn("--mode today --only-hour 6", lines[1])
-        self.assertNotIn("--jitter-minutes", lines[1] + lines[2])
         self.assertIn("--mode tomorrow --only-hour 20", lines[2])
         existing = "MAILTO=me\n0 5 * * * backup.sh\n"
         merged = existing + "\n" + blk
@@ -289,10 +293,16 @@ class CronAndGate(unittest.TestCase):
 
     def test_random_delay_range(self):
         self.assertEqual(sc.random_delay(None), 0)
-        self.assertEqual(sc.random_delay(0), 0)
-        delays = [sc.random_delay(105) for _ in range(500)]
-        self.assertTrue(all(0 <= d <= 105 * 60 for d in delays))
+        self.assertEqual(sc.random_delay([]), 0)
+        delays = [sc.random_delay([15, 120]) for _ in range(500)]
+        self.assertTrue(all(15 * 60 <= d <= 120 * 60 for d in delays))   # never at 08:00 itself
         self.assertGreater(len(set(delays)), 100)          # really random, not a fixed offset
+
+    def test_week_default_delay_only(self):
+        s = sc.DEFAULT_CONFIG["schedule"]
+        self.assertEqual(s["week"]["random_delay_minutes"], [15, 120])
+        self.assertNotIn("random_delay_minutes", s["today"])
+        self.assertNotIn("random_delay_minutes", s["tomorrow"])
 
     def test_strip_on_empty(self):
         self.assertEqual(sc.strip_cron_block(""), "")

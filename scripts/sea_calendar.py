@@ -86,9 +86,10 @@ DEFAULT_CONFIG = {
     "event_status": "tentative",
     "notify": True,
     "schedule": {
-        # Sunday, at a random time between 08:15 and 10:00 (launchd: 0 = Sunday). Open-Meteo often fails
-        # right at 08:00, so the week run waits a random 0..jitter_minutes after the scheduled time.
-        "week": {"weekday": 0, "hour": 8, "minute": 15, "jitter_minutes": 105},
+        # Sunday 08:00 (launchd: 0 = Sunday), then a random wait of 15-120 minutes, so the run starts
+        # between 08:15 and 10:00: Open-Meteo often fails right at 08:00. The wait is read from here at
+        # run time, so the cron line / launchd job stay as they were and need no reinstall.
+        "week": {"weekday": 0, "hour": 8, "minute": 0, "random_delay_minutes": [15, 120]},
         "today": {"hour": 6, "minute": 0},                  # every morning
         "tomorrow": {"hour": 20, "minute": 0},              # every evening
     },
@@ -955,17 +956,19 @@ def should_run(now, only_hour=None, only_weekday=None):
     return True
 
 
-def random_delay(jitter_minutes):
-    """Seconds to wait before a scheduled sync, uniform in 0..jitter_minutes, so runs do not all hit the
-    forecast servers at the same round time."""
-    if not jitter_minutes or jitter_minutes <= 0:
+def is_scheduled(args):
+    """A run started by the schedule: cron passes --only-hour, launchd passes --scheduled.
+    Manual runs (no flags) start at once."""
+    return getattr(args, "only_hour", None) is not None or getattr(args, "scheduled", False)
+
+
+def random_delay(window):
+    """Seconds to wait before a scheduled sync, uniform within [min, max] minutes, so the run does not hit
+    the forecast servers at the busy round hour. None or empty means no wait."""
+    if not window:
         return 0
-    return random.randint(0, int(jitter_minutes * 60))
-
-
-def jitter_args(sched):
-    j = sched.get("jitter_minutes")
-    return f" --jitter-minutes {int(j)}" if j else ""
+    lo, hi = sorted(max(0, int(m)) for m in window)
+    return random.randint(lo * 60, hi * 60)
 
 
 def write_status(status):
@@ -985,7 +988,7 @@ def cmd_sync(args):
         return
     if args.dry_run:
         return run_sync(args, cfg, now)
-    delay = random_delay(getattr(args, "jitter_minutes", None))
+    delay = random_delay(cfg["schedule"][args.mode].get("random_delay_minutes")) if is_scheduled(args) else 0
     if delay:
         log(f"waiting {delay // 60} min {delay % 60} s before syncing (random start)")
         time.sleep(delay)
@@ -1123,8 +1126,7 @@ def install_launchd():
                                   "Minute": cfg["schedule"][mode]["minute"]}.items() if v is not None}
         plist = {
             "Label": label,
-            "ProgramArguments": [sys.executable, script, "sync", "--mode", mode]
-                                + jitter_args(cfg["schedule"][mode]).split(),
+            "ProgramArguments": [sys.executable, script, "sync", "--mode", mode, "--scheduled"],
             "StartCalendarInterval": when,
             "StandardOutPath": os.path.join(LOG_DIR, f"{mode}.log"),
             "StandardErrorPath": os.path.join(LOG_DIR, f"{mode}.log"),
@@ -1148,7 +1150,7 @@ def cron_block(cfg, script, py, log_dir):
 
     def line(mode, sched, extra=""):
         return (f"{sched['minute']} * * * * {shlex.quote(py)} {shlex.quote(script)} sync --mode {mode} "
-                f"--only-hour {sched['hour']}{extra}{jitter_args(sched)} >> {shlex.quote(os.path.join(log_dir, mode + '.log'))} 2>&1")
+                f"--only-hour {sched['hour']}{extra} >> {shlex.quote(os.path.join(log_dir, mode + '.log'))} 2>&1")
     wk = s["week"]
     return "\n".join([
         CRON_BEGIN,
@@ -1235,8 +1237,8 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--only-hour", type=int, help="run only when the local hour matches (used by cron)")
     s.add_argument("--only-weekday", type=int, help="run only on this weekday, 0 = Sunday (used by cron)")
-    s.add_argument("--jitter-minutes", type=int,
-                   help="wait a random 0..N minutes before syncing (used by the schedule; not with --dry-run)")
+    s.add_argument("--scheduled", action="store_true",
+                   help="started by the schedule (used by launchd): apply schedule.<mode>.random_delay_minutes")
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("install-schedule").set_defaults(fn=cmd_install_schedule)
     sub.add_parser("uninstall-schedule").set_defaults(fn=cmd_uninstall_schedule)

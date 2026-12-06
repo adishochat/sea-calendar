@@ -53,7 +53,7 @@ Each run makes the managed events for its dates match the forecast: adds new win
 
 Design choices worth knowing, because users will ask about them:
 
-- The weekly run starts at a **random time** each Sunday: the schedule fires at 08:15 and the script then waits a random 0–105 minutes (`schedule.week.jitter_minutes`, passed as `sync --jitter-minutes`). The user asked for this because Open-Meteo kept failing at exactly 08:00. Dry runs and manual runs do not wait. After changing it, run `install-schedule` again.
+- The weekly run starts at a **random time** each Sunday: the schedule still fires at 08:00, and the script then waits a random 15–120 minutes (`schedule.week.random_delay_minutes`), so it starts between 08:15 and 10:00. The user asked for this because Open-Meteo kept failing at exactly 08:00. The wait is read from the settings at run time, so the existing cron line keeps working and the VM's automatic update from `main` is enough: no `install-schedule` needed. Only scheduled runs wait (cron's `--only-hour`, launchd's `--scheduled`); manual runs and `--dry-run` start at once.
 
 - Events are **tentative, show as free, and titled "הערכה"** so a forecast never blocks real plans and is visibly an estimate.
 - They live in their own calendar ("תחזית ים", created on first run) and carry a hidden marker. The tool never touches events without the marker.
