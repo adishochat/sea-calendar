@@ -9,7 +9,7 @@ and **kite** windows from the "יש משהו?" email alerts in Gmail.
   kite events already in the calendar are left as they are.)
 - Kite: every sync reads the "יש רוח" / "עוד לא – אולי" alerts from Gmail (read-only, last 4 days) and keeps
   matching events for today through +3 days. A "יש רוח" replaces that day's "אולי". Gmail problems only log a warning.
-- Wind and waves from Open-Meteo; optional Windguru WRF-9 as a second wind source (experimental, off by default).
+- Wind and waves from Open-Meteo (a failed request is retried after 30 s, 2 min and 5 min); optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
 - Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`)
   for a dashboard. Runs skipped by `--only-hour`/`--only-weekday` and `--dry-run` do not write it.

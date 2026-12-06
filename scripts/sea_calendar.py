@@ -23,6 +23,7 @@ import email.errors
 import email.header
 import email.utils
 import html
+import http.client
 import http.server
 import json
 import math
@@ -70,7 +71,9 @@ DEFAULT_CONFIG = {
     "min_window_minutes": 60,
     "swim": {"max_wave_m": 0.4, "max_wind_kn": 10},
     "sources": {
-        "open_meteo": {"enabled": True},
+        # A failed request (network error, timeout, HTTP 429 or 5xx) is retried after each of these waits,
+        # in seconds; [] turns retries off. Bad settings (other 4xx) fail at once.
+        "open_meteo": {"enabled": True, "retry_delays_s": [30, 120, 300]},
         # Experimental, off by default. See references/windguru.md for how to enable it.
         "windguru": {"enabled": False, "url_template": None, "spot_id": None,
                      "model_id": None, "headers": {}, "speed_multiplier": 1.0},
@@ -164,6 +167,12 @@ def ssl_context():
     return ctx
 
 
+class HttpError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def http_json(url, headers=None, timeout=30, data=None, method=None):
     h = {"User-Agent": "sea-calendar/1.0"}
     h.update(headers or {})
@@ -173,26 +182,54 @@ def http_json(url, headers=None, timeout=30, data=None, method=None):
             body = r.read()
             return json.loads(body) if body else {}
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"HTTP {e.code} for {url.split('?')[0]}: {e.read().decode('utf-8', 'replace')[:300]}")
+        raise HttpError(e.code, f"HTTP {e.code} for {url.split('?')[0]}: {e.read().decode('utf-8', 'replace')[:300]}")
 
 
 def local_dt(s, tz):
     return dt.datetime.fromisoformat(s).replace(tzinfo=tz)
 
 
+def is_transient(e):
+    """Worth retrying: the server or the network failed, not our request."""
+    if isinstance(e, HttpError):
+        return e.code == 429 or e.code >= 500
+    if isinstance(e, urllib.error.URLError):
+        return not isinstance(e.reason, ssl.SSLCertVerificationError)   # a bad certificate will not heal
+    # socket.timeout is not a TimeoutError before Python 3.10 (Oracle Linux 9 ships 3.9)
+    return isinstance(e, (TimeoutError, socket.timeout, ConnectionError, http.client.HTTPException,
+                          json.JSONDecodeError))
+
+
+def with_retries(fn, cfg, what):
+    """Call fn(); on a transient failure wait and try again, once per entry in
+    sources.open_meteo.retry_delays_s. The last failure is raised as is."""
+    delays = list(cfg["sources"]["open_meteo"].get("retry_delays_s") or [])
+    for attempt in range(len(delays) + 1):
+        try:
+            return fn()
+        except Exception as e:
+            if attempt == len(delays) or not is_transient(e):
+                raise
+            log(f"{what} failed ({e}); retry {attempt + 1}/{len(delays)} in {delays[attempt]} s")
+            time.sleep(delays[attempt])
+
+
 def fetch_open_meteo(cfg, tz):
-    """Wind (knots) + sunrise/sunset from the forecast API, waves from the marine API."""
+    """Wind (knots) + sunrise/sunset from the forecast API, waves from the marine API.
+    Each request is retried on its own, so a marine failure does not refetch the wind."""
     loc = cfg["location"]
     days = cfg["horizon_days"] + 2
-    wind = http_json("https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+    wind_url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
         "latitude": loc["lat"], "longitude": loc["lon"],
         "hourly": "wind_speed_10m,wind_direction_10m,wind_gusts_10m",
         "daily": "sunrise,sunset", "wind_speed_unit": "kn",
-        "timezone": cfg["timezone"], "forecast_days": days}))
-    marine = http_json("https://marine-api.open-meteo.com/v1/marine?" + urllib.parse.urlencode({
+        "timezone": cfg["timezone"], "forecast_days": days})
+    marine_url = "https://marine-api.open-meteo.com/v1/marine?" + urllib.parse.urlencode({
         "latitude": loc["wave_lat"], "longitude": loc["wave_lon"],
         "hourly": "wave_height,wave_period,wave_direction",
-        "timezone": cfg["timezone"], "forecast_days": days}))
+        "timezone": cfg["timezone"], "forecast_days": days})
+    wind = with_retries(lambda: http_json(wind_url), cfg, "Open-Meteo forecast")
+    marine = with_retries(lambda: http_json(marine_url), cfg, "Open-Meteo marine")
 
     hw = wind["hourly"]
     wind_by_hour = {}

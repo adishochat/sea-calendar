@@ -102,7 +102,7 @@ After a change, `check` shows the effect without touching the calendar.
 ## Troubleshooting
 
 - `Google sign-in expired`: run `auth` again. If it repeats weekly, the OAuth app is still in "Testing"; publish it (google-setup.md).
-- `HTTP 4xx` from Open-Meteo: usually a typo in coordinates or temporary rate limiting; rerun later.
+- Open-Meteo failures: a network error, timeout, HTTP 429 or 5xx is retried after 30 s, 2 min and 5 min (`sources.open_meteo.retry_delays_s`; `[]` turns it off), each request on its own. Each retry logs a line `Open-Meteo ... failed (...); retry n/3`. Only if all four tries fail does the run fail. Other `HTTP 4xx` errors are not retried: usually a typo in coordinates.
 - `Windguru skipped: ...` appears as a warning and the run continues with Open-Meteo only. That is by design.
 - Events duplicated or missing after manual edits: the log is `~/.sea-calendar/logs/<mode>.log`, and `sync --mode week --dry-run` prints what it would change.
 - `CERTIFICATE_VERIFY_FAILED`: a python.org Python on macOS has no CA certificates. The script already adds the macOS bundle (`/etc/ssl/cert.pem`) itself, so this means an old copy of the script is installed in `~/.sea-calendar/`: rerun `init` from the current file to refresh it. If it still fails, run the "Install Certificates.command" in the Python folder under Applications. Never turn verification off.

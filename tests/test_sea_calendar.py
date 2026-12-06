@@ -308,6 +308,89 @@ class CronAndGate(unittest.TestCase):
         self.assertEqual(sc.strip_cron_block(""), "")
 
 
+class OpenMeteoRetry(unittest.TestCase):
+    WIND = {"hourly": {"time": ["2026-10-15T06:00"], "wind_speed_10m": [5], "wind_direction_10m": [270],
+                       "wind_gusts_10m": [8]},
+            "daily": {"time": ["2026-10-15"], "sunrise": ["2026-10-15T06:20"], "sunset": ["2026-10-15T17:40"]}}
+    MARINE = {"hourly": {"time": ["2026-10-15T06:00"], "wave_height": [0.2], "wave_period": [6],
+                         "wave_direction": [270]}}
+
+    def setUp(self):
+        from unittest import mock
+        p = mock.patch.object(sc.time, "sleep")
+        self.sleep = p.start()
+        self.addCleanup(p.stop)
+
+    def call(self, side_effect, **over):
+        from unittest import mock
+        fn = mock.Mock(side_effect=side_effect)
+        return fn, sc.with_retries(fn, cfg(**over), "Open-Meteo forecast")
+
+    def test_default_delays(self):
+        self.assertEqual(sc.DEFAULT_CONFIG["sources"]["open_meteo"]["retry_delays_s"], [30, 120, 300])
+
+    def test_transient_failures_are_retried_then_succeed(self):
+        import urllib.error
+        fn, out = self.call([sc.HttpError(503, "busy"), urllib.error.URLError("reset"), TimeoutError(), {"ok": 1}])
+        self.assertEqual(out, {"ok": 1})
+        self.assertEqual(fn.call_count, 4)
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [30, 120, 300])
+
+    def test_rate_limit_and_bad_json_are_transient(self):
+        import json
+        fn, out = self.call([sc.HttpError(429, "slow down"), json.JSONDecodeError("x", "", 0), {"ok": 1}])
+        self.assertEqual(out, {"ok": 1})
+
+    def test_gives_up_after_the_last_delay(self):
+        from unittest import mock
+        fn = mock.Mock(side_effect=sc.HttpError(502, "bad gateway"))
+        with self.assertRaises(sc.HttpError):
+            sc.with_retries(fn, cfg(), "Open-Meteo forecast")
+        self.assertEqual(fn.call_count, 4)
+        self.assertEqual(self.sleep.call_count, 3)
+
+    def test_client_errors_fail_at_once(self):
+        from unittest import mock
+        fn = mock.Mock(side_effect=sc.HttpError(400, "bad latitude"))
+        with self.assertRaises(sc.HttpError):
+            sc.with_retries(fn, cfg(), "Open-Meteo forecast")
+        fn.assert_called_once()
+        self.sleep.assert_not_called()
+
+    def test_certificate_failure_is_not_retried(self):
+        import ssl
+        import urllib.error
+        from unittest import mock
+        fn = mock.Mock(side_effect=urllib.error.URLError(ssl.SSLCertVerificationError("bad cert")))
+        with self.assertRaises(urllib.error.URLError):
+            sc.with_retries(fn, cfg(), "Open-Meteo forecast")
+        fn.assert_called_once()
+
+    def test_retries_can_be_turned_off(self):
+        from unittest import mock
+        fn = mock.Mock(side_effect=sc.HttpError(503, "busy"))
+        with self.assertRaises(sc.HttpError):
+            sc.with_retries(fn, cfg(sources={"open_meteo": {"retry_delays_s": []}}), "Open-Meteo forecast")
+        fn.assert_called_once()
+
+    def test_fetch_open_meteo_retries_only_the_failed_request(self):
+        from unittest import mock
+        calls = []
+
+        def fake(url, **kw):
+            calls.append(url.split("?")[0])
+            if "marine" in url and calls.count(url.split("?")[0]) == 1:
+                raise sc.HttpError(504, "timeout")
+            return self.MARINE if "marine" in url else self.WIND
+        with mock.patch.object(sc, "http_json", side_effect=fake):
+            out = sc.fetch_open_meteo(cfg(), TZ)
+        self.assertEqual(calls, ["https://api.open-meteo.com/v1/forecast",
+                                 "https://marine-api.open-meteo.com/v1/marine",
+                                 "https://marine-api.open-meteo.com/v1/marine"])
+        self.assertEqual(out["waves"][at(6)]["m"], 0.2)
+        self.sleep.assert_called_once_with(30)
+
+
 class Helpers(unittest.TestCase):
     def test_compass_and_mean_dir(self):
         self.assertEqual(sc.compass(270), "W")
