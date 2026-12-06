@@ -35,7 +35,7 @@ The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Ev
 - Two types: "יש רוח" (title `🪁 קייט – יש רוח`, green) and "עוד לא – אולי" (title `🪁 קייט – אולי`, yellow). Location is the spot (e.g. קיסריה); the description has the wind lines from the email and the link.
 - The app alerts up to 72 hours ahead, so kite events cover today through +3 days.
 - A "יש רוח" for a day removes that day's earlier "אולי" events for the same spot, even if the hours differ. A newer alert of the same type with overlapping hours replaces the older one. Other windows stay.
-- New alerts show up at the next scheduled run (06:00, 20:00, Sunday 08:00). An alert at noon for the same afternoon appears only at 20:00: the user chose this over a separate hourly run.
+- New alerts show up at the next scheduled run (06:00, 20:00, Sunday 08:15–10:00). An alert at noon for the same afternoon appears only at 20:00: the user chose this over a separate hourly run.
 - Emails are matched by the sender name "יש משהו?" and the subject format, not by address (it changed once). Forwarded copies are ignored. Gmail is never modified.
 - A deleted kite event is not recreated from the same alert; a newer alert for that day can create a new one.
 - Gmail problems never fail the run: the log says `warning: kite alerts skipped: ...` and the swim part runs as usual. `Gmail access missing` means the Gmail API is not enabled in the Cloud project or the sign-in predates Gmail access: enable it and run `auth` again (google-setup.md), then copy `token.json` to the server if it runs there.
@@ -45,13 +45,15 @@ The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Ev
 
 | Mode | When (default) | Dates |
 |---|---|---|
-| `week` | Sundays 08:00 | today through +6 days |
+| `week` | Sundays, random time 08:15–10:00 | today through +6 days |
 | `today` | every day 06:00 | today only |
 | `tomorrow` | every day 20:00 | tomorrow only |
 
 Each run makes the managed events for its dates match the forecast: adds new windows, moves or retitles changed ones, deletes windows that disappeared.
 
 Design choices worth knowing, because users will ask about them:
+
+- The weekly run starts at a **random time** each Sunday: the schedule fires at 08:15 and the script then waits a random 0–105 minutes (`schedule.week.jitter_minutes`, passed as `sync --jitter-minutes`). The user asked for this because Open-Meteo kept failing at exactly 08:00. Dry runs and manual runs do not wait. After changing it, run `install-schedule` again.
 
 - Events are **tentative, show as free, and titled "הערכה"** so a forecast never blocks real plans and is visibly an estimate.
 - They live in their own calendar ("תחזית ים", created on first run) and carry a hidden marker. The tool never touches events without the marker.

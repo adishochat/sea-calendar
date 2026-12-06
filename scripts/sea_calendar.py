@@ -28,6 +28,7 @@ import json
 import math
 import os
 import plistlib
+import random
 import re
 import secrets
 import shlex
@@ -85,7 +86,9 @@ DEFAULT_CONFIG = {
     "event_status": "tentative",
     "notify": True,
     "schedule": {
-        "week": {"weekday": 0, "hour": 8, "minute": 0},     # Sunday 08:00 (launchd: 0 = Sunday)
+        # Sunday, at a random time between 08:15 and 10:00 (launchd: 0 = Sunday). Open-Meteo often fails
+        # right at 08:00, so the week run waits a random 0..jitter_minutes after the scheduled time.
+        "week": {"weekday": 0, "hour": 8, "minute": 15, "jitter_minutes": 105},
         "today": {"hour": 6, "minute": 0},                  # every morning
         "tomorrow": {"hour": 20, "minute": 0},              # every evening
     },
@@ -952,6 +955,19 @@ def should_run(now, only_hour=None, only_weekday=None):
     return True
 
 
+def random_delay(jitter_minutes):
+    """Seconds to wait before a scheduled sync, uniform in 0..jitter_minutes, so runs do not all hit the
+    forecast servers at the same round time."""
+    if not jitter_minutes or jitter_minutes <= 0:
+        return 0
+    return random.randint(0, int(jitter_minutes * 60))
+
+
+def jitter_args(sched):
+    j = sched.get("jitter_minutes")
+    return f" --jitter-minutes {int(j)}" if j else ""
+
+
 def write_status(status):
     tmp = STATUS_PATH + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -969,6 +985,11 @@ def cmd_sync(args):
         return
     if args.dry_run:
         return run_sync(args, cfg, now)
+    delay = random_delay(getattr(args, "jitter_minutes", None))
+    if delay:
+        log(f"waiting {delay // 60} min {delay % 60} s before syncing (random start)")
+        time.sleep(delay)
+        now = dt.datetime.now(tz)
     status = {"lastRun": now.isoformat(), "ok": False, "nextSwimWindow": None, "eventsThisWeek": 0}
     try:
         status.update(run_sync(args, cfg, now), ok=True)
@@ -1102,7 +1123,8 @@ def install_launchd():
                                   "Minute": cfg["schedule"][mode]["minute"]}.items() if v is not None}
         plist = {
             "Label": label,
-            "ProgramArguments": [sys.executable, script, "sync", "--mode", mode],
+            "ProgramArguments": [sys.executable, script, "sync", "--mode", mode]
+                                + jitter_args(cfg["schedule"][mode]).split(),
             "StartCalendarInterval": when,
             "StandardOutPath": os.path.join(LOG_DIR, f"{mode}.log"),
             "StandardErrorPath": os.path.join(LOG_DIR, f"{mode}.log"),
@@ -1126,7 +1148,7 @@ def cron_block(cfg, script, py, log_dir):
 
     def line(mode, sched, extra=""):
         return (f"{sched['minute']} * * * * {shlex.quote(py)} {shlex.quote(script)} sync --mode {mode} "
-                f"--only-hour {sched['hour']}{extra} >> {shlex.quote(os.path.join(log_dir, mode + '.log'))} 2>&1")
+                f"--only-hour {sched['hour']}{extra}{jitter_args(sched)} >> {shlex.quote(os.path.join(log_dir, mode + '.log'))} 2>&1")
     wk = s["week"]
     return "\n".join([
         CRON_BEGIN,
@@ -1213,6 +1235,8 @@ def main(argv=None):
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--only-hour", type=int, help="run only when the local hour matches (used by cron)")
     s.add_argument("--only-weekday", type=int, help="run only on this weekday, 0 = Sunday (used by cron)")
+    s.add_argument("--jitter-minutes", type=int,
+                   help="wait a random 0..N minutes before syncing (used by the schedule; not with --dry-run)")
     s.set_defaults(fn=cmd_sync)
     sub.add_parser("install-schedule").set_defaults(fn=cmd_install_schedule)
     sub.add_parser("uninstall-schedule").set_defaults(fn=cmd_uninstall_schedule)

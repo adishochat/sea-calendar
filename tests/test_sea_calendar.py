@@ -218,7 +218,7 @@ class StatusFile(unittest.TestCase):
 
     def sync(self, **kw):
         import argparse
-        args = dict(mode="tomorrow", dry_run=False, only_hour=None, only_weekday=None)
+        args = dict(mode="tomorrow", dry_run=False, only_hour=None, only_weekday=None, jitter_minutes=None)
         args.update(kw)
         sc.cmd_sync(argparse.Namespace(**args))
 
@@ -246,6 +246,16 @@ class StatusFile(unittest.TestCase):
         self.assertEqual((s["ok"], s["nextSwimWindow"], s["eventsThisWeek"]), (False, None, 0))
         self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
 
+    def test_jitter_waits_before_the_run_but_not_for_dry_run_or_gated(self):
+        from unittest import mock
+        with mock.patch.object(sc.time, "sleep") as sleep, mock.patch.object(sc.random, "randint", return_value=1234):
+            self.sync(only_hour=(dt.datetime.now(TZ).hour + 1) % 24, jitter_minutes=105)
+            self.sync(dry_run=True, jitter_minutes=105)
+            sleep.assert_not_called()
+            self.sync(jitter_minutes=105)
+            sleep.assert_called_once_with(1234)
+        self.assertTrue(self.status()["ok"])
+
     def test_not_written_when_gated_or_dry_run(self):
         self.sync(only_hour=(dt.datetime.now(TZ).hour + 1) % 24)
         self.sync(dry_run=True)
@@ -266,14 +276,23 @@ class CronAndGate(unittest.TestCase):
         blk = sc.cron_block(cfg(), "/home/u/.sea-calendar/sea_calendar.py", "/usr/bin/python3", "/home/u/.sea-calendar/logs")
         lines = [l for l in blk.splitlines() if not l.startswith("#")]
         self.assertEqual(len(lines), 3)
-        self.assertIn("--mode week --only-hour 8 --only-weekday 0", lines[0])
+        self.assertIn("--mode week --only-hour 8 --only-weekday 0 --jitter-minutes 105", lines[0])
+        self.assertTrue(lines[0].startswith("15 * * * * "))
         self.assertIn("--mode today --only-hour 6", lines[1])
+        self.assertNotIn("--jitter-minutes", lines[1] + lines[2])
         self.assertIn("--mode tomorrow --only-hour 20", lines[2])
         existing = "MAILTO=me\n0 5 * * * backup.sh\n"
         merged = existing + "\n" + blk
         self.assertEqual(sc.strip_cron_block(merged).strip(), existing.strip())   # other jobs survive removal
         again = sc.strip_cron_block(merged) + "\n" + blk                          # re-install replaces, not duplicates
         self.assertEqual(again.count(sc.CRON_BEGIN), 1)
+
+    def test_random_delay_range(self):
+        self.assertEqual(sc.random_delay(None), 0)
+        self.assertEqual(sc.random_delay(0), 0)
+        delays = [sc.random_delay(105) for _ in range(500)]
+        self.assertTrue(all(0 <= d <= 105 * 60 for d in delays))
+        self.assertGreater(len(set(delays)), 100)          # really random, not a fixed offset
 
     def test_strip_on_empty(self):
         self.assertEqual(sc.strip_cron_block(""), "")

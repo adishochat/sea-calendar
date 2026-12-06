@@ -4,7 +4,7 @@ Puts **swimming** windows into Google Calendar from sea forecasts
 (wind, waves, daylight), by default for Dor beach (חוף דור), Israel,
 and **kite** windows from the "יש משהו?" email alerts in Gmail.
 
-- A week-ahead estimate (Sundays), a daily re-check of today, and an evening re-check of tomorrow.
+- A week-ahead estimate (Sundays, at a random time between 08:15 and 10:00 so it does not hit the forecast servers at the busy round hour), a daily re-check of today, and an evening re-check of tomorrow.
 - Swim: waves up to 0.4 m and wind up to 10 kn. Daylight only. All configurable. (The kite estimate was dropped;
   kite events already in the calendar are left as they are.)
 - Kite: every sync reads the "יש רוח" / "עוד לא – אולי" alerts from Gmail (read-only, last 4 days) and keeps
