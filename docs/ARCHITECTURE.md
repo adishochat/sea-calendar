@@ -1,0 +1,74 @@
+# How sea-calendar is deployed: instructions for agents
+
+Read this before you change, merge or push anything in this repo.
+
+This repo is **public**, so this is a shortened version. The full system document (server, other apps, secrets) is
+kept in the private repos. Never copy server details, addresses, secret locations or personal data into this repo.
+
+---
+
+## 1. The one rule that matters most
+
+**Every push to `main` goes to production within a few minutes.** That includes merged PRs, commits made in the
+GitHub web UI, and pushes from a cloud session, the Mac or the server. No one reviews it, no CI runs (there are no
+GitHub Actions), and there is no staging or branch protection.
+
+- Work on a branch. Open a PR. Merge to `main` only when the user says so.
+- Pushes to other branches never deploy.
+- Run the tests before you merge: `python3 -m unittest discover -s tests`. They must pass without network access.
+
+## 2. What happens on a new commit to `main`
+
+The production machine is a Linux server (Ubuntu, user `ubuntu`). Some older text in `SKILL.md` says Oracle Linux and
+user `opc`; that's out of date. The server **pulls** from GitHub every minute. GitHub never connects to it.
+
+For every new commit on `main`, **docs-only commits included**:
+
+1. `git fetch`, then `git reset --hard` in the server's own deploy clone (never edited by hand).
+2. `python3 -m unittest discover -s tests -q`. If a test fails, the commit is marked failed and isn't retried. The
+   previous version keeps running. Push a fix: a new commit is tried again.
+3. Copies `scripts/sea_calendar.py` to `~/.sea-calendar/sea_calendar.py`.
+4. Runs `install-schedule`, which rewrites the managed sea-calendar block in the user's crontab.
+
+There's no health check and no automatic rollback. A script that passes the tests but fails at run time stays
+installed until the next fix is pushed.
+
+## 3. Copies of the code
+
+| Where | What it is | Can you edit it? |
+|---|---|---|
+| GitHub `main` | **Source of truth.** | Through a branch and a PR. |
+| The server's deploy clone | Reset to `main` on every deploy. | **No.** |
+| `~/.sea-calendar/sea_calendar.py` on the server | The installed script that cron runs. | **No.** The next deploy overwrites it. |
+| `~/.sea-calendar/config.json`, `token.json`, `client_secret.json`, `state.json`, `status.json`, `logs/` | Settings, Google sign-in and run state. Not in git. | Only the user edits config and tokens. Never commit any of them. |
+| A working clone on the server | Optional, can be behind `main`. | Only when the work needs the server (below), and pull first. |
+
+Use the server only when the work needs it, for example `sea_calendar.py check` (Open-Meteo can't be reached from the
+Claude cloud workspace) or reading `~/.sea-calendar/logs/`. Even then, the change goes back through a branch and a PR.
+
+## 4. Runtime facts
+
+- cron fires hourly, and the script acts only at the configured local hour (Asia/Jerusalem): `today` at 06:00,
+  `tomorrow` at 20:00, and `week` on Sunday from 08:00 plus a random 15–120 minute delay. `--only-weekday 0` means
+  **Sunday** (the script counts 0 = Sunday, not Python's 0 = Monday).
+- A change to schedule times in `~/.sea-calendar/config.json` needs `install-schedule` by hand, unless a deploy
+  happens soon. `random_delay_minutes` is read at run time and needs nothing.
+- Gmail access is read-only. Never write to Gmail.
+
+## 5. Contract with the dashboard
+
+A status page in another repo reads `~/.sea-calendar/status.json` and expects `lastRun` (with a UTC offset), `ok`,
+`nextSwimWindow` and `eventsThisWeek`. It flags the app if no run happened in the expected window. Don't rename or
+remove these fields, or change when the file is written, without a matching change on the dashboard side. Ask the
+user to coordinate it.
+
+## 6. How to work
+
+1. Start from the latest `main` (a cloud session or a fresh clone).
+2. Create a branch, make the change, run the tests.
+3. Open a PR. Say what will change at deploy time (script behaviour, schedule, config keys the user must add).
+4. Merge only with the user's approval. Only the server can confirm the new commit was deployed. If you can't reach
+   it, ask the user to check.
+
+**Ask the user first** before you merge to `main`, delete branches, change the schedule, or run anything that writes
+to the real calendar.
