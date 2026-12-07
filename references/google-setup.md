@@ -46,7 +46,7 @@ python3 ~/.sea-calendar/sea_calendar.py auth
 3. אם הסקריפט רץ בשרת (Oracle): מעתיקים אליו את `token.json` החדש, כמו בהעברה הראשונה:
 
 ```
-scp ~/.sea-calendar/token.json opc@<server>:~/.sea-calendar/
+scp ~/.sea-calendar/token.json ubuntu@<server>:~/.sea-calendar/
 ```
 
 עד שעושים את זה, יומן השחייה ממשיך לעבוד כרגיל, ובלוג מופיעה אזהרה `kite alerts skipped: Gmail access missing`.

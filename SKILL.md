@@ -74,13 +74,13 @@ If the session is linked to the user's computer and file tools for it are availa
 
 ## Running on a Linux server instead of the Mac
 
-The same script runs on any Linux box with Python 3.9+ and cron (tested logic only; the user's server is an Oracle Cloud Always Free VM, Oracle Linux 9, user `opc`). Why a server: the Mac must be awake at run time, a server does not.
+The same script runs on any Linux box with Python 3.9+ and cron (tested logic only; the user's server is an Oracle Cloud Always Free VM, Ubuntu 24.04 arm64, user `ubuntu`). Why a server: the Mac must be awake at run time, a server does not.
 
 1. Copy the current `sea_calendar.py`, `config.json`, `client_secret.json` and `token.json` from the Mac's `~/.sea-calendar/` to the same folder on the server with `scp`. Do the Google sign-in (`auth`) on the Mac, because it needs a browser; the refresh token works from any machine. Do not copy `state.json`.
    After any later `auth` on the Mac (for example to add Gmail access), copy the new `token.json` again.
 2. On the server: `python3 ~/.sea-calendar/sea_calendar.py check` to confirm it can reach Open-Meteo, then `install-schedule`. On Linux this writes a managed block into the user's crontab.
 3. The cron lines fire **hourly** and the script itself only acts at the configured local hour (`--only-hour`, `--only-weekday`). That is deliberate: it makes the server's timezone, cron's `CRON_TZ` support and Israel's clock change irrelevant.
-4. If `crontab` is missing: `sudo dnf install -y cronie && sudo systemctl enable --now crond` (Oracle Linux) or `sudo apt install cron` (Ubuntu).
+4. If `crontab` is missing: `sudo apt install cron` (Ubuntu; on RHEL-family systems: `sudo dnf install -y cronie && sudo systemctl enable --now crond`).
 5. Remove the Mac schedule (`uninstall-schedule` there) so two machines do not both write to the calendar.
 6. `token.json` and `client_secret.json` give calendar access: keep them mode 600 and never put them in a repository.
 

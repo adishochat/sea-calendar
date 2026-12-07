@@ -19,8 +19,8 @@ GitHub Actions), and there is no staging or branch protection.
 
 ## 2. What happens on a new commit to `main`
 
-The production machine is a Linux server (Ubuntu, user `ubuntu`). Some older text in `SKILL.md` says Oracle Linux and
-user `opc`; that's out of date. The server **pulls** from GitHub every minute. GitHub never connects to it.
+The production machine is a Linux server (Ubuntu, user `ubuntu`). The server **pulls** from GitHub every minute.
+GitHub never connects to it.
 
 For every new commit on `main`, **docs-only commits included**:
 
