@@ -69,6 +69,50 @@ days could never pass). The description says how many days ahead the event is an
 9-day event reads as the long shot it is. If the backtest shows false alarms well over 33% from some lead time on,
 `horizon_days` starts at the last lead time that meets it, and the user is told where the cut is and why.
 
+## Forecast history (database)
+
+**Why it's needed.** Open-Meteo keeps old forecasts only a limited number of days back per date (about 7), so lead
+times of 8–10 days can't be checked against the past, and any later re-tuning ("maybe we will config it in the
+future", user 2026-12-17) needs the exact numbers each run saw. So every scheduled run records what it fetched.
+
+**What it is.** One SQLite file, `~/.sea-calendar/forecasts.sqlite`, next to `state.json`. Python's built-in
+`sqlite3`: no server, no package, nothing to install. Written by the server's runs only, never committed
+(`.gitignore` gets `*.sqlite`). Tables:
+
+- `forecast(run_at, model, valid_at, lead_days, wind_kn, gust_kn, dir_deg)`: daylight hours only, today through
+  +`horizon_days`, one row per model per hour per run.
+- `kite_day(date, source, level, note)`: the known kite days. Filled automatically from the app's alert emails each
+  run (`source = 'app'`); days the user reports (like 2026-12-17) are added with `source = 'user'` by a small command
+  (`sea_calendar.py kite-day 2026-12-17`).
+- `fired(run_at, date, start, end, models)`: the forecast kite windows each run decided on, so the false-alarm rate
+  can be measured later from the record, not reconstructed.
+
+**Size.** About 5 models × 11 days × 12 daylight hours ≈ 660 rows per run, 3 runs a day: roughly 20–30 MB a year.
+Rows older than 2 years are deleted at the end of a run (`kite_forecast.history_days`, default 730).
+
+**Failure is never fatal.** A database error logs `warning: forecast history skipped: ...` and the run goes on, like
+the Gmail step.
+
+**Backtest uses both.** The backtest reads the Previous Runs API for the past (up to its limit) and this database for
+everything it has recorded since it was switched on, including 8–10 day lead times. A `backtest` command prints the
+catch rate and false-alarm rate per lead time, for the current settings or for given ones.
+
+## Staying free (Oracle Cloud Always Free)
+
+The tool must keep costing nothing (user, 2026-12-18).
+
+- **No new cloud service.** No Oracle Autonomous Database, Object Storage or extra block volume: the database is a
+  file on the existing VM's boot volume. (My call: an Autonomous Database is also Always Free but needs a driver and a
+  wallet, and Oracle stops it after 7 idle days; a file is simpler and can't start billing.)
+- **Disk.** 20–30 MB a year against the boot volume, with the 2-year prune as a cap. `check` prints the file size.
+- **CPU and memory.** A run stays a few seconds of Python, 3 times a day. Nothing runs in the background.
+- **Open-Meteo.** Free for non-commercial use up to 10,000 calls a day. Several models in one request count as a few
+  calls; 3 runs a day plus an occasional `check` or `backtest` is far below the limit. `backtest` caches what it fetched
+  in the database so it doesn't fetch the same past day twice.
+- **Google APIs.** Calendar and Gmail read use the free quota; this adds no Google calls.
+- **Not covered by this change:** Oracle can reclaim an Always Free VM that stays almost idle for 7 days. That risk
+  is unchanged (SKILL.md already says to check the VM exists if updates stop); this tool adds no load to avoid it.
+
 ## Approaches considered
 
 1. **Any of several models above a bar (chosen, with `min_models` as a knob).** Catches days only one model sees,
@@ -94,13 +138,18 @@ days could never pass). The description says how many days ahead the event is an
 3. Fix the ordering: the Gmail alert step runs even when the forecast fetch fails (the run still ends with
    `ok: false` as today).
 4. `check` prints the per-model hourly wind and the forecast kite windows.
-5. Tests for the rule, the separation from `kite_alert` events, and the failed-fetch case. They run without network.
+5. Forecast history: record each run's model numbers and decisions in the SQLite file; `kite-day` and `backtest`
+   commands; prune old rows.
+6. Tests for the rule, the separation from `kite_alert` events, the failed-fetch case and the history (in-memory
+   SQLite). They run without network.
 
 ## Deploy notes
 
 - New config keys are optional; defaults are the backtest values.
 - `status.json` fields don't change. `eventsThisWeek` still counts swim events only.
 - The extra models come in the same wind request to Open-Meteo, so a run makes no extra request.
+- New file on the server: `~/.sea-calendar/forecasts.sqlite`, created by the first run. Nothing to install.
+- New commands: `kite-day` (add a known kite day) and `backtest`.
 
 ## Left to the builder
 
