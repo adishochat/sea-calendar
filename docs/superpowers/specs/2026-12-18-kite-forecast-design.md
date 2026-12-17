@@ -15,8 +15,9 @@ forecasts.
 
 ## Goals
 
-- A forecast-based kite event, kept apart from the app's alert events, for today through +3 days, refreshed at every
-  scheduled run (Sunday, 06:00, 20:00) and removed when the forecast drops.
+- A forecast-based kite event, kept apart from the app's alert events, for today through +10 days where the
+  models reach that far (user, 2026-12-18: "use 10 days forecast, if available"), refreshed at every scheduled run
+  (Sunday, 06:00, 20:00) and removed when the forecast drops.
 - Up to about 33% false alarms is acceptable for now (user, 2026-12-17). The numbers are settings, so this can be
   tuned later.
 - A failed forecast fetch no longer stops the Gmail alert check (bug found in the 12-17 debrief:
@@ -58,8 +59,15 @@ Open-Meteo is asked for several models in one request (candidates: `ecmwf_ifs025
 `min_models` models forecast an average wind of at least `min_wind_kn`, in daylight. Hours join into windows of at
 least `min_window_minutes`, like swim.
 
-Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `horizon_days` (3).
+Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `horizon_days` (10).
 Starting values come from the backtest.
+
+**Ten days, where available.** Models reach different distances (roughly: GFS and ECMWF 10+ days, ICON and UKMO about
+7, Météo-France about 4; checked against Open-Meteo when built). Each day uses the models that have data for it.
+On a day where fewer than `min_models` models have data, the bar is all the models that do (my call: otherwise far
+days could never pass). The description says how many days ahead the event is and how many models it rests on, so a
+9-day event reads as the long shot it is. If the backtest shows false alarms well over 33% from some lead time on,
+`horizon_days` starts at the last lead time that meets it, and the user is told where the cut is and why.
 
 ## Approaches considered
 
@@ -71,14 +79,18 @@ Starting values come from the backtest.
 
 ## How it gets built (my calls)
 
-1. **Backtest first, before any code ships.** Open-Meteo's Previous Runs API keeps what each model forecast 1–3 days
-   before a date. For every day since October: the forecast at 3, 2 and 1 days ahead and that morning, against the
+1. **Backtest first, before any code ships.** Open-Meteo's Previous Runs API keeps what each model forecast on earlier
+   days for a date (up to about 7 days back; to be confirmed). For every day since October: the forecast at each
+   lead time it offers, from about 7 days ahead down to that morning, against the
    known kite days (the app's "יש רוח" emails, plus 12-17 and any day the user adds). Pick the model set and numbers
-   that catch 12-17 with ≤33% false alarms. A day the app missed counts as "not kiteable" unless the user says
+   that catch 12-17 with ≤33% false alarms, and report the false-alarm rate per lead time. Lead times of 8–10 days
+   can't be backtested if the API stops at 7: they are shown as unverified (description says so) unless the user
+   prefers to stop at the last verified lead time. A day the app missed counts as "not kiteable" unless the user says
    otherwise, so the false-alarm figure is pessimistic. If no setting catches 12-17 in time, stop and report: no
    forecast rule is worth adding.
 2. Add `kite_forecast` as a new event kind that reuses the swim sync machinery (`sync_calendar` add / move /
-   remove / remember deletions), with its own dates: today through +3 at every run, whatever the mode.
+   remove / remember deletions), with its own dates: today through +`horizon_days` at every run, whatever the mode. The wind request asks for
+   enough forecast days to cover it (today it asks for 9).
 3. Fix the ordering: the Gmail alert step runs even when the forecast fetch fails (the run still ends with
    `ok: false` as today).
 4. `check` prints the per-model hourly wind and the forecast kite windows.
