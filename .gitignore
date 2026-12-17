@@ -8,3 +8,5 @@ status.json
 config.json
 logs/
 .sea-calendar/
+# forecast history database (server only)
+*.sqlite
