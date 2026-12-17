@@ -11,8 +11,8 @@ and **kite** windows from the "יש משהו?" email alerts in Gmail.
   matching events for today through +3 days. A "יש רוח" replaces that day's "אולי". Gmail problems only log a warning.
 - Wind and waves from Open-Meteo (a failed request is retried after 30 s, 2 min and 5 min); optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
-- Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`)
-  for a dashboard. Runs skipped by `--only-hour`/`--only-weekday` and `--dry-run` do not write it.
+- Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`,
+  `nextKiteWindow`, `kiteEventsThisWeek`) for a dashboard. Runs skipped by `--only-hour`/`--only-weekday` and `--dry-run` do not write it.
 - Python 3.9+, standard library only. Runs on macOS (launchd) or Linux (cron).
 
 ## Quick start

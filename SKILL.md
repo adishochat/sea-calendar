@@ -59,7 +59,7 @@ Design choices worth knowing, because users will ask about them:
 - They live in their own calendar ("תחזית ים", created on first run) and carry a hidden marker. The tool never touches events without the marker.
 - If the user **deletes** an event, it is remembered and not recreated for that day.
 - Windows that already ended are left alone. Forecast changes that only alter the description update silently; added, moved or removed windows trigger a macOS notification.
-- Every sync that actually runs (not `--dry-run`, not an hourly cron call skipped by `--only-hour`/`--only-weekday`) writes `status.json` next to the script: `lastRun` (local time with offset), `ok`, `nextSwimWindow` (`{start, end}` or null) and `eventsThisWeek` (swim events in the calendar from today through +6 days). A failed run writes `ok: false` and still exits with an error. A dashboard reads it to spot failed or missed runs.
+- Every sync that actually runs (not `--dry-run`, not an hourly cron call skipped by `--only-hour`/`--only-weekday`) writes `status.json` next to the script: `lastRun` (local time with offset), `ok`, `nextSwimWindow` (`{start, end}` or null) `eventsThisWeek` (swim events in the calendar from today through +6 days), `nextKiteWindow` (`{start, end, level}` of the next kite event in the calendar that has not ended, `level` `yes` or `maybe`; null if none) and `kiteEventsThisWeek` (kite events in the calendar from today through +6 days). The kite fields are read from the calendar, so a kite event the user deleted is not counted, and they never include the spot or the alert text. A failed run writes `ok: false` and still exits with an error. A dashboard reads it to spot failed or missed runs.
 
 ## First-time setup (walk the user through it, one step at a time)
 

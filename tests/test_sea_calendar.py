@@ -230,13 +230,15 @@ class StatusFile(unittest.TestCase):
     def test_written_after_a_run(self):
         self.sync()
         s = self.status()
-        self.assertEqual(set(s), {"lastRun", "ok", "nextSwimWindow", "eventsThisWeek"})
+        self.assertEqual(set(s), {"lastRun", "ok", "nextSwimWindow", "eventsThisWeek",
+                                  "nextKiteWindow", "kiteEventsThisWeek"})
         self.assertTrue(s["ok"])
         self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
         self.assertFalse(s["lastRun"].endswith("Z"))
         self.assertEqual(s["nextSwimWindow"], {"start": at(6, 20, self.day).isoformat(),
                                                "end": at(18, 10, self.day).isoformat()})
         self.assertEqual(s["eventsThisWeek"], 1)
+        self.assertEqual((s["nextKiteWindow"], s["kiteEventsThisWeek"]), (None, 0))
 
     def test_failure_writes_ok_false_and_reraises(self):
         self.fetch.side_effect = RuntimeError("forecast down")
@@ -244,6 +246,7 @@ class StatusFile(unittest.TestCase):
             self.sync()
         s = self.status()
         self.assertEqual((s["ok"], s["nextSwimWindow"], s["eventsThisWeek"]), (False, None, 0))
+        self.assertEqual((s["nextKiteWindow"], s["kiteEventsThisWeek"]), (None, 0))
         self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
 
     def test_scheduled_week_run_waits_but_manual_dry_and_gated_do_not(self):

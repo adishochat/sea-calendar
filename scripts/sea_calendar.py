@@ -1030,7 +1030,8 @@ def cmd_sync(args):
         log(f"waiting {delay // 60} min {delay % 60} s before syncing (random start)")
         time.sleep(delay)
         now = dt.datetime.now(tz)
-    status = {"lastRun": now.isoformat(), "ok": False, "nextSwimWindow": None, "eventsThisWeek": 0}
+    status = {"lastRun": now.isoformat(), "ok": False, "nextSwimWindow": None, "eventsThisWeek": 0,
+              "nextKiteWindow": None, "kiteEventsThisWeek": 0}
     try:
         status.update(run_sync(args, cfg, now), ok=True)
     finally:
@@ -1039,7 +1040,8 @@ def cmd_sync(args):
 
 def run_sync(args, cfg, now):
     """One sync. Returns the status fields: next swim window computed this run that has not ended,
-    and the number of swim events in the calendar from today through +6 days."""
+    the number of swim events in the calendar from today through +6 days, and the same two for kite, read from the
+    kite events in the calendar (so a kite event the user deleted is not reported)."""
     tz = now.tzinfo
     dates = dates_for_mode(cfg, args.mode, now.date())
     data = fetch_all(cfg)
@@ -1057,9 +1059,17 @@ def run_sync(args, cfg, now):
     nxt = min(upcoming, key=lambda w: w["start"], default=None)
     week_start = dt.datetime.combine(now.date(), dt.time(0), tz)
     in_week = cal.list_managed(cal_id, week_start, week_start + dt.timedelta(days=7))
+
+    def private(e):
+        return e.get("extendedProperties", {}).get("private", {})
+    kite = [e for e in in_week if private(e).get("kind") == "kite_alert"]
+    next_kite = min((e for e in kite if ev_time(e, "end") > now), key=lambda e: ev_time(e, "start"), default=None)
     result = {"nextSwimWindow": nxt and {"start": nxt["start"].isoformat(), "end": nxt["end"].isoformat()},
-              "eventsThisWeek": sum(1 for e in in_week
-                                    if e.get("extendedProperties", {}).get("private", {}).get("kind") == "swim")}
+              "eventsThisWeek": sum(1 for e in in_week if private(e).get("kind") == "swim"),
+              "nextKiteWindow": next_kite and {"start": ev_time(next_kite, "start").isoformat(),
+                                               "end": ev_time(next_kite, "end").isoformat(),
+                                               "level": "yes" if private(next_kite).get("level") == "yes" else "maybe"},
+              "kiteEventsThisWeek": len(kite)}
     prefix = "[dry-run] " if args.dry_run else ""
     if not changes:
         log(f"{prefix}{args.mode}: no changes ({len(windows)} windows)")

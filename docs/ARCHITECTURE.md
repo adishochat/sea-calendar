@@ -58,7 +58,9 @@ Claude cloud workspace) or reading `~/.sea-calendar/logs/`. Even then, the chang
 ## 5. Contract with the dashboard
 
 A status page in another repo reads `~/.sea-calendar/status.json` and expects `lastRun` (with a UTC offset), `ok`,
-`nextSwimWindow` and `eventsThisWeek`. It flags the app if no run happened in the expected window. Don't rename or
+`nextSwimWindow`, `eventsThisWeek`, `nextKiteWindow` (`{start, end, level}` or null) and `kiteEventsThisWeek`. It
+shows the next swim and kite windows on its public page, so these fields carry times and the level only, never the
+spot or anything from the alert email. It flags the app if no run happened in the expected window. Don't rename or
 remove these fields, or change when the file is written, without a matching change on the dashboard side. Ask the
 user to coordinate it.
 
