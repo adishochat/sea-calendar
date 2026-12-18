@@ -208,7 +208,10 @@ class StatusFile(unittest.TestCase):
         self.fetch = mock.Mock(return_value=make_data({h: 5 for h in range(6, 19)},
                                                       {h: 0.2 for h in range(24)}, day=self.day))
         self.alerts = mock.Mock(return_value=[])
+        self.kite = mock.Mock(return_value={"models": {}, "sun": {}})   # no network in tests
         for target, value in [("STATUS_PATH", self.path), ("fetch_all", self.fetch), ("fetch_alerts", self.alerts),
+                              ("fetch_kite_forecast", self.kite),
+                              ("HISTORY_PATH", os.path.join(self.tmp.name, "forecasts.sqlite")),
                               ("GCal", lambda: self.cal), ("load_config", lambda: cfg(notify=False)),
                               ("load_state", new_state), ("save_state", lambda s: None)]:
             p = mock.patch.object(sc, target, value)
@@ -248,6 +251,30 @@ class StatusFile(unittest.TestCase):
         self.assertEqual((s["ok"], s["nextSwimWindow"], s["eventsThisWeek"]), (False, None, 0))
         self.assertEqual((s["nextKiteWindow"], s["kiteEventsThisWeek"]), (None, 0))
         self.assertIsNotNone(dt.datetime.fromisoformat(s["lastRun"]).utcoffset())
+
+    def test_swim_fetch_failure_still_runs_kite_steps(self):
+        self.fetch.side_effect = RuntimeError("forecast down")
+        self.kite.return_value = {
+            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 16, "gust": 20, "dir": 320} for h in range(10, 16)}},
+            "sun": {self.day: (at(6, 35, self.day), at(16, 36, self.day))}}
+        with self.assertRaises(RuntimeError):
+            self.sync()
+        self.alerts.assert_called_once()
+        kinds = [e["extendedProperties"]["private"]["kind"] for e in self.cal.events.values()]
+        self.assertEqual(kinds, ["kite_forecast"])
+        self.assertFalse(self.status()["ok"])
+
+    def test_forecast_events_do_not_change_status_kite_fields(self):
+        self.kite.return_value = {
+            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 16, "gust": 20, "dir": 320} for h in range(10, 16)}},
+            "sun": {self.day: (at(6, 35, self.day), at(16, 36, self.day))}}
+        self.sync()
+        s = self.status()
+        self.assertEqual((s["nextKiteWindow"], s["kiteEventsThisWeek"], s["eventsThisWeek"]), (None, 0, 1))
+        import sqlite3
+        conn = sqlite3.connect(os.path.join(self.tmp.name, "forecasts.sqlite"))
+        self.assertEqual(conn.execute("SELECT models FROM fired").fetchall(), [("gfs_seamless",)])
+        conn.close()
 
     def test_scheduled_week_run_waits_but_manual_dry_and_gated_do_not(self):
         from unittest import mock

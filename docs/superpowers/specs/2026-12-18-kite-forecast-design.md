@@ -1,7 +1,7 @@
 # Kite windows from the wind forecast, next to the email alerts (design)
 
-Status: proposed, 2026-12-18. Size: small feature in `scripts/sea_calendar.py`. The rule's numbers are set by a
-backtest before it is switched on (step 1 below).
+Status: approved, 2026-12-18. Size: small feature in `scripts/sea_calendar.py`. The rule's numbers are set from the
+2026-12-17 occurrence alone: the user chose no backtest (2026-12-18).
 
 ## Intent
 
@@ -27,7 +27,7 @@ forecasts.
 
 - A live check of measured wind during the day.
 - Phone notifications or event reminders (events stay reminder-free, like the others).
-- Windguru WRF-9 (stays an optional, separate step if the backtest shows the Open-Meteo models miss days like 12-17).
+- Windguru WRF-9 (stays an optional, separate step if the recorded history shows the Open-Meteo models miss days like 12-17).
 - Changing the app alert events or their rules.
 
 ## Anti-goals
@@ -35,7 +35,7 @@ forecasts.
 - Mixing up the two sources: a forecast event must never look like, replace, or remove an app alert event, and the
   reverse. They are separate (user, 2026-12-17).
 - Touching the old kite-estimate events (marker `kind: "kite"`), which stay left alone.
-- A rule so loose the user stops trusting it (well over 33% false alarms in the backtest).
+- A rule so loose the user stops trusting it (well over 33% false alarms in the recorded history).
 
 ## The events
 
@@ -54,20 +54,26 @@ forecasts.
 
 ## The rule
 
-Open-Meteo is asked for several models in one request (candidates: `ecmwf_ifs025`, `icon_seamless`, `gfs_seamless`,
-`meteofrance_seamless`, `ukmo_seamless`; the backtest picks the set). An hour counts when at least
+Open-Meteo is asked for several models in one request of its own (separate from the swim request, so a
+failure of one never stops the other) (candidates: `ecmwf_ifs025`, `icon_seamless`, `gfs_seamless`,
+`meteofrance_seamless`, `ukmo_seamless`: all five by default). An hour counts when at least
 `min_models` models forecast an average wind of at least `min_wind_kn`, in daylight. Hours join into windows of at
 least `min_window_minutes`, like swim.
 
-Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `horizon_days` (10).
-Starting values come from the backtest.
+**Wind direction.** A model counts for an hour only if its wind comes from the sea side: Dor faces west, so from
+180° through 270° to 360° (south through west to north). East wind is offshore there: not kiteable, and dangerous.
+Found while building (2026-12-18): without it, the live forecast for 20–24/12 fired on 5 of 11 days, all on
+14–20 kn from 67–93° (east). 12-17 was from about 320° (NW). My call; `direction_filter: null` turns it off.
+
+Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `direction_filter`
+(`{"from_deg": 180, "to_deg": 360}`), `horizon_days` (10), `history`, `history_days`.
+Starting values: `min_wind_kn` 14, `min_models` 1 (from 2026-12-17, above).
 
 **Ten days, where available.** Models reach different distances (roughly: GFS and ECMWF 10+ days, ICON and UKMO about
 7, Météo-France about 4; checked against Open-Meteo when built). Each day uses the models that have data for it.
 On a day where fewer than `min_models` models have data, the bar is all the models that do (my call: otherwise far
 days could never pass). The description says how many days ahead the event is and how many models it rests on, so a
-9-day event reads as the long shot it is. If the backtest shows false alarms well over 33% from some lead time on,
-`horizon_days` starts at the last lead time that meets it, and the user is told where the cut is and why.
+9-day event reads as the long shot it is. There is no backtest (user, 2026-12-18), so `horizon_days` starts at 10.
 
 ## Forecast history (database)
 
@@ -81,9 +87,10 @@ future", user 2026-12-17) needs the exact numbers each run saw. So every schedul
 
 - `forecast(run_at, model, valid_at, lead_days, wind_kn, gust_kn, dir_deg)`: daylight hours only, today through
   +`horizon_days`, one row per model per hour per run.
-- `kite_day(date, source, level, note)`: the known kite days. Filled automatically from the app's alert emails each
-  run (`source = 'app'`); days the user reports (like 2026-12-17) are added with `source = 'user'` by a small command
-  (`sea_calendar.py kite-day 2026-12-17`).
+- `kite_day(date, source, level, spot)`: the app's alert days, filled automatically from the alerts each run reads
+  (`source = 'app'`). Days the user reports (like 2026-12-17) live in the repo, in `data/kite_days.csv`
+  (`date,source,note`): the deploy copies only the script, so the server doesn't read that file; a later tuning
+  joins the two. The user's kite days don't need to be private (user, 2026-12-18).
 - `fired(run_at, date, start, end, models)`: the forecast kite windows each run decided on, so the false-alarm rate
   can be measured later from the record, not reconstructed.
 
@@ -93,9 +100,8 @@ Rows older than 2 years are deleted at the end of a run (`kite_forecast.history_
 **Failure is never fatal.** A database error logs `warning: forecast history skipped: ...` and the run goes on, like
 the Gmail step.
 
-**Backtest uses both.** The backtest reads the Previous Runs API for the past (up to its limit) and this database for
-everything it has recorded since it was switched on, including 8–10 day lead times. A `backtest` command prints the
-catch rate and false-alarm rate per lead time, for the current settings or for given ones.
+**Later tuning.** When the user wants to tune the rule, the recorded forecasts (including 8–10 day lead times) and
+`fired` windows are compared with the app days and `data/kite_days.csv`. No command for that now (user, 2026-12-18).
 
 ## Staying free (Oracle Cloud Always Free)
 
@@ -107,11 +113,29 @@ The tool must keep costing nothing (user, 2026-12-18).
 - **Disk.** 20–30 MB a year against the boot volume, with the 2-year prune as a cap. `check` prints the file size.
 - **CPU and memory.** A run stays a few seconds of Python, 3 times a day. Nothing runs in the background.
 - **Open-Meteo.** Free for non-commercial use up to 10,000 calls a day. Several models in one request count as a few
-  calls; 3 runs a day plus an occasional `check` or `backtest` is far below the limit. `backtest` caches what it fetched
-  in the database so it doesn't fetch the same past day twice.
+  calls; 3 runs a day plus an occasional `check` is far below the limit.
 - **Google APIs.** Calendar and Gmail read use the free quota; this adds no Google calls.
 - **Not covered by this change:** Oracle can reclaim an Always Free VM that stays almost idle for 7 days. That risk
   is unchanged (SKILL.md already says to check the VM exists if updates stop); this tool adds no load to avoid it.
+
+## The 2026-12-17 occurrence (what set the rule)
+
+Real wind at Dor from 11:30 until sunset (16:36). What Open-Meteo's models forecast for 11:00–17:00, average wind:
+
+| Made | GFS | Météo-France | ECMWF | ICON (= old default) | UKMO |
+|---|---|---|---|---|---|
+| same day | 15.8–19.0 | up to 18.4 (15–16h) | ≤ 9 | ≤ 12 | ≤ 12 |
+| 1 day before | 14.0–17.5 from 10:00 | 15.5–18.2 (15–17h) | ≤ 10.6 | ≤ 12.6 | ≤ 13.8 |
+| 2 days before | ≤ 13.5 | 14.9 (15–16h) | ≤ 13.1 | ≤ 12.9 | ≤ 13.6 |
+| 3+ days before | ≤ 13.7 (noise: 7 days before said 32) | – | ≤ 13.1 | noise | ≤ 12.8 |
+
+The old rule (default model above 16 kn) never fired. **Any one model at 14 kn or more** fires the evening before on
+GFS for 10:00 until dark, matching what happened, and 2 days before on Météo-France for 15:00–17:00. So the
+starting rule is `min_wind_kn: 14`, `min_models: 1`. The user accepts up to about 33% false alarms and may tune it
+later from the recorded history.
+
+Model reach on 2026-12-18: ECMWF about 14 days, GFS about 15, ICON about 7, UKMO about 6, Météo-France about 4. Days
+8–10 rest on ECMWF and GFS only.
 
 ## Approaches considered
 
@@ -119,39 +143,54 @@ The tool must keep costing nothing (user, 2026-12-18).
    which is the point after 12-17; `min_models` lets us tighten it if it is too noisy.
 2. Bring back the old rule as it was (default model, above 16 kn). Simplest, but the app (which reads several models)
    missed 12-17, so one model alone is unlikely to have caught it.
-3. Gust-based rule. Gusts are noisier; kept as a fallback if the backtest shows average wind can't separate good days.
+3. Gust-based rule. Gusts are noisier, and on 12-17 average wind alone was enough.
 
 ## How it gets built (my calls)
 
-1. **Backtest first, before any code ships.** Open-Meteo's Previous Runs API keeps what each model forecast on earlier
-   days for a date (up to about 7 days back; to be confirmed). For every day since October: the forecast at each
-   lead time it offers, from about 7 days ahead down to that morning, against the
-   known kite days (the app's "יש רוח" emails, plus 12-17 and any day the user adds). Pick the model set and numbers
-   that catch 12-17 with ≤33% false alarms, and report the false-alarm rate per lead time. Lead times of 8–10 days
-   can't be backtested if the API stops at 7: they are shown as unverified (description says so) unless the user
-   prefers to stop at the last verified lead time. A day the app missed counts as "not kiteable" unless the user says
-   otherwise, so the false-alarm figure is pessimistic. If no setting catches 12-17 in time, stop and report: no
-   forecast rule is worth adding.
+1. (Dropped: no backtest, user 2026-12-18. The rule comes from the 12-17 occurrence above.)
 2. Add `kite_forecast` as a new event kind that reuses the swim sync machinery (`sync_calendar` add / move /
-   remove / remember deletions), with its own dates: today through +`horizon_days` at every run, whatever the mode. The wind request asks for
-   enough forecast days to cover it (today it asks for 9).
+   remove / remember deletions), with its own dates: today through +`horizon_days` at every run, whatever the mode. The models request asks for
+   `horizon_days + 1` forecast days. Its failure is a warning only.
 3. Fix the ordering: the Gmail alert step runs even when the forecast fetch fails (the run still ends with
    `ok: false` as today).
 4. `check` prints the per-model hourly wind and the forecast kite windows.
-5. Forecast history: record each run's model numbers and decisions in the SQLite file; `kite-day` and `backtest`
-   commands; prune old rows.
+5. Forecast history: record each run's model numbers, decisions and app alert days in the SQLite file; prune old
+   rows.
 6. Tests for the rule, the separation from `kite_alert` events, the failed-fetch case and the history (in-memory
    SQLite). They run without network.
 
 ## Deploy notes
 
-- New config keys are optional; defaults are the backtest values.
-- `status.json` fields don't change. `eventsThisWeek` still counts swim events only.
-- The extra models come in the same wind request to Open-Meteo, so a run makes no extra request.
+- New config keys are optional; defaults: `min_wind_kn` 14, `min_models` 1, `horizon_days` 10.
+- `status.json` fields don't change. `eventsThisWeek` still counts swim events only, and `nextKiteWindow` /
+  `kiteEventsThisWeek` still count app alert events only (the dashboard's `level` stays `yes` / `maybe`).
+- One extra Open-Meteo request per run (the models request), far inside the free limit.
 - New file on the server: `~/.sea-calendar/forecasts.sqlite`, created by the first run. Nothing to install.
-- New commands: `kite-day` (add a known kite day) and `backtest`.
+- No new commands. `check` also prints the forecast kite windows.
 
 ## Left to the builder
 
 - How the description lays out per-model numbers.
 - Where in `print_check` the new lines go.
+
+## Addendum (2026-12-18): tuning from reports and measured wind
+
+The user will report when a forecast came true (`hit`) or when there was kite wind and no forecast (`miss`), and
+asked that the rule stay adjustable. They also said: don't assume an unreported day was a false alarm; use the
+weather stations at Hadera, Zikhron Ya'akov or Caesarea (about the same wind as Dor) if possible.
+
+- Reports go in `data/kite_days.csv` (`date,outcome,start,end,note`; outcome `hit` / `miss` / `false`).
+- Measured wind: the IMS Envista API, stations Hadera Port and Zikhron Ya'akov (Caesarea has no IMS station). The
+  public last-hour file has both, but only the last hour. The user chose the free IMS API key (history for any
+  date, usable from a cloud session) over saving the public file hourly on the server.
+- The key lives in the app's folder on the server, next to the Google sign-in: `~/.sea-calendar/ims_token.txt`
+  (user, 2026-12-18: "put the key inside the app, in the same place which is the google api"). So the tuning tool
+  runs on the server (read-only, from a clone there) and the user pastes its output, unless a session is linked to
+  the server.
+- `scripts/tune_kite.py` decides what happened (report > measured wind > unknown, unknown never
+  counted), fetches what each model said 0–3 days before from Open-Meteo's Previous Runs API, runs the same
+  `kite_forecast_windows`, and ranks settings by kite days caught at a chosen lead within 33% false alarms. Leads with
+  a model missing (Open-Meteo refusals) are marked INCOMPLETE and never ranked.
+- Adjusting = changing the `kite_forecast` defaults in `DEFAULT_CONFIG` through a PR, with the user's OK.
+- Unverified until the key exists: the IMS station data format and units (parsed as m/s, `WS`/`WSmax`/`WD`
+  channels, as the open-source wrapper ims-envista uses).
