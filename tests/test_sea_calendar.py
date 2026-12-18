@@ -255,7 +255,7 @@ class StatusFile(unittest.TestCase):
     def test_swim_fetch_failure_still_runs_kite_steps(self):
         self.fetch.side_effect = RuntimeError("forecast down")
         self.kite.return_value = {
-            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 16, "gust": 20, "dir": 320} for h in range(10, 16)}},
+            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 18, "gust": 22, "dir": 320} for h in range(10, 16)}},
             "sun": {self.day: (at(6, 35, self.day), at(16, 36, self.day))}}
         with self.assertRaises(RuntimeError):
             self.sync()
@@ -266,7 +266,7 @@ class StatusFile(unittest.TestCase):
 
     def test_forecast_events_do_not_change_status_kite_fields(self):
         self.kite.return_value = {
-            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 16, "gust": 20, "dir": 320} for h in range(10, 16)}},
+            "models": {"gfs_seamless": {at(h, day=self.day): {"kn": 18, "gust": 22, "dir": 320} for h in range(10, 16)}},
             "sun": {self.day: (at(6, 35, self.day), at(16, 36, self.day))}}
         self.sync()
         s = self.status()

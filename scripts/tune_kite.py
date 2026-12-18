@@ -46,10 +46,10 @@ IMS_TOKEN_PATH = os.path.join(sc.HOME, "ims_token.txt")   # next to token.json /
 STATIONS = ("HADERA PORT", "ZIKHRON YAAQOV")      # names as IMS lists them; Caesarea has no IMS station
 MS_TO_KN = 1.94384
 OUTCOMES = {"hit", "miss", "false"}               # hit/miss: kite day (forecast was / wasn't there); false: no kite
-OBS_MIN_KN = 12        # measured-wind bar; set it from a reported kite day (the tool prints those days' readings)
+OBS_MIN_KN = 18        # measured-wind bar, the user's choice (2026-12-19): 18 kn actual wind, any direction
 OBS_MIN_MINUTES = 60
 
-GRID_KN = range(10, 19)
+GRID_KN = range(12, 23)
 GRID_MODELS = (1, 2, 3)
 GRID_DIRECTIONS = (None, (180, 360), (200, 340))   # None = any direction (the user kites east wind too)
 

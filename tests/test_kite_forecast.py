@@ -17,7 +17,9 @@ def at(h, m=0, day=DAY):
 
 
 def cfg(**kf):
-    return sc.deep_merge(sc.DEFAULT_CONFIG, {"kite_forecast": kf} if kf else {})
+    """The mechanism tests below use a 14 kn bar; the user's default (17 kn) has its own tests."""
+    kf.setdefault("min_wind_kn", 14)
+    return sc.deep_merge(sc.DEFAULT_CONFIG, {"kite_forecast": kf})
 
 
 def make_kf(models, day=DAY, direction=320):
@@ -78,6 +80,21 @@ class KiteForecastWindows(unittest.TestCase):
         self.assertEqual(w[0]["lead_days"], 1)
         self.assertEqual(set(w[0]["stats"]), {"gfs_seamless", "icon_seamless"})
         self.assertAlmostEqual(w[0]["stats"]["gfs_seamless"]["max"], 17.5)
+
+    def test_user_defaults_17kn_any_direction(self):
+        k = sc.DEFAULT_CONFIG["kite_forecast"]
+        self.assertEqual((k["min_wind_kn"], k["min_models"], k["direction_filter"]), (17, 1, None))
+
+    def test_dec17_day_before_with_17kn_default(self):
+        c = sc.deep_merge(sc.DEFAULT_CONFIG, {})
+        w = sc.kite_forecast_windows(c, make_kf({"gfs_seamless": GFS_D1, "icon_seamless": ICON_D1}), [DAY], TODAY)
+        self.assertEqual([(x["start"], x["end"]) for x in w], [(at(12), at(13)), (at(15), at(17))])
+        self.assertTrue(all(x["models_hit"] == ["gfs_seamless"] for x in w))
+
+    def test_16_9_kn_is_not_enough_by_default(self):
+        c = sc.deep_merge(sc.DEFAULT_CONFIG, {})
+        self.assertEqual(sc.kite_forecast_windows(c, make_kf({"gfs_seamless": calm(v=16.9)}), [DAY], TODAY), [])
+        self.assertEqual(len(sc.kite_forecast_windows(c, make_kf({"gfs_seamless": calm(v=17)}), [DAY], TODAY)), 1)
 
     def test_old_rule_would_have_missed_it(self):
         self.assertEqual(self.windows({"icon_seamless": ICON_D1}), [])

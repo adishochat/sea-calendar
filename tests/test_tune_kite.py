@@ -19,7 +19,8 @@ def at(h, m=0, day=DAY):
 
 
 def cfg():
-    return sc.deep_merge(sc.DEFAULT_CONFIG, {})
+    """Scoring tests use a 14 kn forecast bar; the user's defaults have their own test."""
+    return sc.deep_merge(sc.DEFAULT_CONFIG, {"kite_forecast": {"min_wind_kn": 14}})
 
 
 def readings(start_h, end_h, kn, direction=320, day=DAY):
@@ -86,6 +87,11 @@ class Ims(unittest.TestCase):
 
 
 class Observed(unittest.TestCase):
+    def test_user_measured_bar_is_18kn(self):
+        self.assertEqual(tk.OBS_MIN_KN, 18)
+        self.assertFalse(tk.observed_kite(cfg(), {"H": readings(11, 14, 17.9)}, SUN, DAY)[0])
+        self.assertTrue(tk.observed_kite(cfg(), {"H": readings(11, 14, 18)}, SUN, DAY)[0])
+
     def test_long_onshore_spell_is_kite(self):
         ok, spell = tk.observed_kite(cfg(), {"HADERA PORT": readings(11, 13, 14)}, SUN, DAY, min_kn=12)
         self.assertTrue(ok)

@@ -9,7 +9,7 @@ and **kite** windows from the "יש משהו?" email alerts in Gmail and from th
 - Kite: every sync reads the "יש רוח" / "עוד לא – אולי" alerts from Gmail (read-only, last 4 days) and keeps
   matching events for today through +3 days. A "יש רוח" replaces that day's "אולי". Gmail problems only log a warning.
 - Kite forecast: separate "🪁 קייט – תחזית" events (orange) for today through +10 days, when at least one of five
-  Open-Meteo models (ECMWF, ICON, GFS, Météo-France, UKMO) forecasts 14 kn or more, from any direction, for an hour
+  Open-Meteo models (ECMWF, ICON, GFS, Météo-France, UKMO) forecasts 17 kn or more, from any direction, for an hour
   or more. Every run updates them. A forecast failure only logs a warning.
 - Each scheduled sync records what the models said in `~/.sea-calendar/forecasts.sqlite` (built-in SQLite, about
   20–30 MB a year, pruned after 2 years), so the kite rule can be tuned later. No database server and no paid service.
