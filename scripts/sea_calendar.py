@@ -84,8 +84,18 @@ DEFAULT_CONFIG = {
     # Kite windows from the "יש משהו?" email alerts in Gmail (read-only). The app alerts up to 72 hours ahead.
     "kite_alerts": {"enabled": True, "lookback_days": 4, "horizon_days": 3,
                     "sender_name": "יש משהו?", "query": 'subject:("יש רוח" OR "עוד לא")'},
+    # Kite windows from the wind forecast, kept apart from the email alerts. An hour counts when at least
+    # min_models of the models (or all models with data that far ahead, if fewer) forecast min_wind_kn or more.
+    # 14 kn on any one model is what would have caught 2026-12-17 (GFS, the evening before). Every scheduled run
+    # also records what the models said in forecasts.sqlite, so the rule can be tuned later.
+    "kite_forecast": {"enabled": True,
+                      "models": ["ecmwf_ifs025", "icon_seamless", "gfs_seamless", "meteofrance_seamless",
+                                 "ukmo_seamless"],
+                      "min_wind_kn": 14, "min_models": 1, "horizon_days": 10,
+                      "history": True, "history_days": 730},
     "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
-               "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי"},
+               "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי",
+               "kite_forecast": "🪁 קייט – תחזית"},
     "event_status": "tentative",
     "notify": True,
     "schedule": {
@@ -108,7 +118,8 @@ GMAIL_ACCESS_HELP = ("Gmail access missing - enable the Gmail API in your Google
 
 # Kite was dropped 2026-12-04. Old kite events in the calendar are left alone: sync only looks at these kinds.
 KIND_ORDER = ("swim",)
-COLORS = {"swim": "7", "kite_yes": "10", "kite_maybe": "5"}   # 10 green, 5 yellow (Google colorId)
+COLORS = {"swim": "7", "kite_yes": "10", "kite_maybe": "5",   # 10 green, 5 yellow (Google colorId)
+          "kite_forecast": "6"}                                # 6 orange: the forecast, not the app
 HOUR = dt.timedelta(hours=1)
 
 
@@ -394,6 +405,95 @@ def evaluate(cfg, data, dates):
     for d in dates:
         out.extend(day_windows(cfg, data, d))
     return out
+
+
+# --------------------------------------------------------------------------- kite windows from the forecast
+
+MODEL_LABELS = {"ecmwf_ifs025": "ECMWF", "icon_seamless": "ICON", "gfs_seamless": "GFS",
+                "meteofrance_seamless": "Météo-France", "ukmo_seamless": "UKMO"}
+
+
+def parse_kite_forecast(raw, models, tz):
+    """An Open-Meteo multi-model response -> {"models": {model: {hour: {kn, gust, dir}}}, "sun": {date: (rise, set)}}.
+    Keys carry a _<model> suffix; with one model asked for they may not. A model with no wind data is left out."""
+    hw, daily = raw["hourly"], raw.get("daily", {})
+
+    def col(block, var, model):
+        return block.get(f"{var}_{model}") or (block.get(var) if len(models) == 1 else None)
+
+    out = {"models": {}, "sun": {}}
+    for m in models:
+        kn = col(hw, "wind_speed_10m", m)
+        if not kn or all(v is None for v in kn):
+            continue
+        gust = col(hw, "wind_gusts_10m", m) or [None] * len(kn)
+        dirs = col(hw, "wind_direction_10m", m) or [None] * len(kn)
+        out["models"][m] = {local_dt(t, tz): {"kn": kn[i], "gust": gust[i], "dir": dirs[i]}
+                            for i, t in enumerate(hw["time"]) if kn[i] is not None}
+    rise = next((daily[k] for k in daily if k == "sunrise" or k.startswith("sunrise_")), None)
+    sset = next((daily[k] for k in daily if k == "sunset" or k.startswith("sunset_")), None)
+    for i, d in enumerate(daily.get("time", [])):
+        if rise and sset and rise[i] and sset[i]:
+            out["sun"][dt.date.fromisoformat(d)] = (local_dt(rise[i], tz), local_dt(sset[i], tz))
+    return out
+
+
+def fetch_kite_forecast(cfg, tz):
+    """Wind from several models in one request of its own, so it never affects the swim forecast."""
+    kf, loc = cfg["kite_forecast"], cfg["location"]
+    url = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+        "latitude": loc["lat"], "longitude": loc["lon"],
+        "hourly": "wind_speed_10m,wind_gusts_10m,wind_direction_10m", "daily": "sunrise,sunset",
+        "models": ",".join(kf["models"]), "wind_speed_unit": "kn",
+        "timezone": cfg["timezone"], "forecast_days": kf["horizon_days"] + 1})
+    return parse_kite_forecast(with_retries(lambda: http_json(url), cfg, "Open-Meteo models"), kf["models"], tz)
+
+
+def kite_forecast_windows(cfg, kf, dates, today):
+    """Daylight windows where enough models forecast kite wind. One window per unbroken run of passing hours."""
+    k = cfg["kite_forecast"]
+    min_len = dt.timedelta(minutes=cfg["min_window_minutes"])
+    out = []
+    for d in dates:
+        if d not in kf["sun"]:
+            continue
+        sunrise, sunset = kf["sun"][d]
+        start = sunrise + dt.timedelta(minutes=cfg["daylight"]["start_offset_min"])
+        end = sunset + dt.timedelta(minutes=cfg["daylight"]["end_offset_min"])
+        avail = [m for m, hours in kf["models"].items() if any(h.date() == d for h in hours)]
+        if not avail:
+            continue
+        need = max(1, min(k["min_models"], len(avail)))
+        runs, cur = [], None
+        h = start.replace(minute=0, second=0, microsecond=0)
+        while h < end:
+            seg_s, seg_e = max(h, start), min(h + HOUR, end)
+            hit = [m for m in avail if kf["models"][m].get(h, {}).get("kn") is not None
+                   and kf["models"][m][h]["kn"] >= k["min_wind_kn"]]
+            if len(hit) >= need:
+                if cur and cur["end"] == seg_s:
+                    cur["end"] = seg_e
+                    cur["hours"].append(h)
+                    cur["hit"].update(hit)
+                else:
+                    cur = {"start": seg_s, "end": seg_e, "hours": [h], "hit": set(hit)}
+                    runs.append(cur)
+            h += HOUR
+        for r in runs:
+            if r["end"] - r["start"] < min_len:
+                continue
+            stats = {}
+            for m in avail:
+                pts = [kf["models"][m][x] for x in r["hours"] if x in kf["models"][m]]
+                if pts:
+                    gusts = [p["gust"] for p in pts if p.get("gust") is not None]
+                    stats[m] = {"avg": sum(p["kn"] for p in pts) / len(pts), "max": max(p["kn"] for p in pts),
+                                "gust": max(gusts) if gusts else None,
+                                "dir": mean_dir([p.get("dir") for p in pts])}
+            out.append({"kind": "kite_forecast", "date": d, "start": r["start"], "end": r["end"],
+                        "hours": r["hours"], "level": "single", "lead_days": (d - today).days,
+                        "models_hit": sorted(r["hit"]), "models_avail": len(avail), "stats": stats})
+    return sorted(out, key=lambda w: w["start"])
 
 
 # --------------------------------------------------------------------------- event content
