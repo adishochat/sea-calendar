@@ -83,7 +83,9 @@ future", user 2026-12-17) needs the exact numbers each run saw. So every schedul
   +`horizon_days`, one row per model per hour per run.
 - `kite_day(date, source, level, note)`: the known kite days. Filled automatically from the app's alert emails each
   run (`source = 'app'`); days the user reports (like 2026-12-17) are added with `source = 'user'` by a small command
-  (`sea_calendar.py kite-day 2026-12-17`).
+  (`sea_calendar.py kite-day 2026-12-17`). Days the user reports are also kept in the repo, in `data/kite_days.csv`
+  (`date,source,note`), and loaded into this table on every run, so they survive a lost server. The user's kite days
+  don't need to be private (user, 2026-12-18).
 - `fired(run_at, date, start, end, models)`: the forecast kite windows each run decided on, so the false-alarm rate
   can be measured later from the record, not reconstructed.
 
