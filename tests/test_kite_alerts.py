@@ -1,5 +1,6 @@
 import base64
 import datetime as dt
+import json
 import os
 import sys
 import unittest
@@ -274,6 +275,44 @@ class KiteInSync(StatusFile):
         kinds = sorted(e["extendedProperties"]["private"]["kind"] for e in self.cal.events.values())
         self.assertEqual(kinds, ["kite_alert", "swim"])
         self.assertEqual(self.status()["eventsThisWeek"], 1)
+
+    def kite_alert(self, aid, level, start, end, spot="קיסריה"):
+        d = self.day
+        return {"id": aid, "level": level, "spot": spot, "date": d,
+                "start": dt.datetime.combine(d, dt.time(start), TZ), "end": dt.datetime.combine(d, dt.time(end), TZ),
+                "details": [], "link": None, "received": dt.datetime.now(TZ)}
+
+    def test_status_reports_next_kite_window_and_count(self):
+        self.alerts.return_value = [self.kite_alert("late", "maybe", 15, 17, spot="דור"),
+                                    self.kite_alert("early", "yes", 12, 14)]
+        self.sync()
+        s = self.status()
+        self.assertEqual(s["nextKiteWindow"], {"start": dt.datetime.combine(self.day, dt.time(12), TZ).isoformat(),
+                                               "end": dt.datetime.combine(self.day, dt.time(14), TZ).isoformat(),
+                                               "level": "yes"})
+        self.assertEqual(s["kiteEventsThisWeek"], 2)
+        self.assertEqual(s["eventsThisWeek"], 1)
+        self.assertNotIn("קיסריה", json.dumps(s, ensure_ascii=False))   # times and level only, never the spot
+
+    def test_status_skips_deleted_kite_events(self):
+        state = sc.load_state()     # kept between the two runs, as on disk
+        self.alerts.return_value = [self.kite_alert("y", "yes", 12, 14)]
+        with mock.patch.object(sc, "load_state", lambda: state):
+            self.sync()
+        for eid in [i for i, e in self.cal.events.items()
+                    if e["extendedProperties"]["private"]["kind"] == "kite_alert"]:
+            self.cal.delete("cal", eid)     # the user deleted it; the same alert is not recreated
+        with mock.patch.object(sc, "load_state", lambda: state):
+            self.sync()
+        self.assertEqual((self.status()["nextKiteWindow"], self.status()["kiteEventsThisWeek"]), (None, 0))
+
+    def test_gmail_failure_keeps_kite_events_already_in_calendar(self):
+        self.alerts.return_value = [self.kite_alert("m", "maybe", 12, 14)]
+        self.sync()
+        self.alerts.side_effect = RuntimeError(sc.GMAIL_ACCESS_HELP)
+        self.sync()
+        self.assertTrue(self.status()["ok"])
+        self.assertEqual(self.status()["nextKiteWindow"]["level"], "maybe")
 
     def test_disabled_does_not_read_gmail(self):
         with mock.patch.object(sc, "load_config", lambda: cfg(notify=False, kite_alerts={"enabled": False})):
