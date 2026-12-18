@@ -3,6 +3,7 @@ __pycache__/
 # never commit Google credentials or local state
 client_secret.json
 token.json
+ims_token.txt
 state.json
 status.json
 config.json

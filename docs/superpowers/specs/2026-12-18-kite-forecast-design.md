@@ -183,7 +183,11 @@ weather stations at Hadera, Zikhron Ya'akov or Caesarea (about the same wind as 
 - Measured wind: the IMS Envista API, stations Hadera Port and Zikhron Ya'akov (Caesarea has no IMS station). The
   public last-hour file has both, but only the last hour. The user chose the free IMS API key (history for any
   date, usable from a cloud session) over saving the public file hourly on the server.
-- `scripts/tune_kite.py` (not deployed) decides what happened (report > measured wind > unknown, unknown never
+- The key lives in the app's folder on the server, next to the Google sign-in: `~/.sea-calendar/ims_token.txt`
+  (user, 2026-12-18: "put the key inside the app, in the same place which is the google api"). So the tuning tool
+  runs on the server (read-only, from a clone there) and the user pastes its output, unless a session is linked to
+  the server.
+- `scripts/tune_kite.py` decides what happened (report > measured wind > unknown, unknown never
   counted), fetches what each model said 0–3 days before from Open-Meteo's Previous Runs API, runs the same
   `kite_forecast_windows`, and ranks settings by kite days caught at a chosen lead within 33% false alarms. Leads with
   a model missing (Open-Meteo refusals) are marked INCOMPLETE and never ranked.

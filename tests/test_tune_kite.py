@@ -207,3 +207,34 @@ class Incomplete(unittest.TestCase):
         self.assertIn("INCOMPLETE", text)
         self.assertIn("gfs_seamless", text)
         self.assertNotIn("Option 1", text)
+
+
+class ImsKey(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "ims_token.txt")
+        p = mock.patch.object(tk, "IMS_TOKEN_PATH", self.path)
+        p.start()
+        self.addCleanup(p.stop)
+        e = mock.patch.dict(os.environ, {}, clear=False)
+        e.start()
+        self.addCleanup(e.stop)
+        os.environ.pop("IMS_API_TOKEN", None)
+
+    def test_key_from_app_folder(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("  abc123 \n")
+        self.assertEqual(tk.ims_headers(), {"Authorization": "ApiToken abc123"})
+
+    def test_env_wins_and_missing_is_empty(self):
+        self.assertEqual(tk.ims_headers(), {})
+        os.environ["IMS_API_TOKEN"] = "fromenv"
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("fromfile")
+        self.assertEqual(tk.ims_headers(), {"Authorization": "ApiToken fromenv"})
+
+    def test_key_file_is_ignored_by_git(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", ".gitignore"), encoding="utf-8") as f:
+            self.assertIn("ims_token.txt", f.read().split())

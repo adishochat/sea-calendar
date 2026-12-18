@@ -40,11 +40,13 @@ installed until the next fix is pushed.
 | GitHub `main` | **Source of truth.** | Through a branch and a PR. |
 | The server's deploy clone | Reset to `main` on every deploy. | **No.** |
 | `~/.sea-calendar/sea_calendar.py` on the server | The installed script that cron runs. | **No.** The next deploy overwrites it. |
-| `~/.sea-calendar/config.json`, `token.json`, `client_secret.json`, `state.json`, `status.json`, `logs/` | Settings, Google sign-in and run state. Not in git. | Only the user edits config and tokens. Never commit any of them. |
+| `~/.sea-calendar/config.json`, `token.json`, `client_secret.json`, `ims_token.txt`, `state.json`, `status.json`, `forecasts.sqlite`, `logs/` | Settings, Google sign-in, the IMS weather-station key, run state and forecast history. Not in git. | Only the user edits config and tokens. Never commit any of them. |
 | A working clone on the server | Optional, can be behind `main`. | Only when the work needs the server (below), and pull first. |
 
 Use the server only when the work needs it, for example `sea_calendar.py check` (Open-Meteo can't be reached from the
-Claude cloud workspace) or reading `~/.sea-calendar/logs/`. Even then, the change goes back through a branch and a PR.
+Claude cloud workspace), reading `~/.sea-calendar/logs/`, or `scripts/tune_kite.py` (it needs the IMS key in
+`~/.sea-calendar/ims_token.txt`; it only reads, so running it from the deploy clone is fine). Even then, the change
+goes back through a branch and a PR.
 
 ## 4. Runtime facts
 

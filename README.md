@@ -14,8 +14,9 @@ and **kite** windows from the "יש משהו?" email alerts in Gmail and from th
 - Each scheduled sync records what the models said in `~/.sea-calendar/forecasts.sqlite` (built-in SQLite, about
   20–30 MB a year, pruned after 2 years), so the kite rule can be tuned later. No database server and no paid service.
 - Tuning: `scripts/tune_kite.py` checks the kite rule against the user's reports (`data/kite_days.csv`), measured
-  wind at the IMS stations Hadera Port and Zikhron Ya'akov (needs a free IMS API key) and what the models said
-  1–3 days before, and ranks better settings. It runs from a cloud session, not on the server.
+  wind at the IMS stations Hadera Port and Zikhron Ya'akov (needs a free IMS API key in
+  `~/.sea-calendar/ims_token.txt`, next to the Google sign-in) and what the models said 1–3 days before, and ranks
+  better settings. It runs on the server, where the key is, and only reads.
 - Wind and waves from Open-Meteo (a failed request is retried after 30 s, 2 min and 5 min); optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
 - Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`,
@@ -43,8 +44,8 @@ Running on a Linux server instead of a laptop: see `SKILL.md`.
 
 ## Security
 
-You create your own Google OAuth client. Never commit `client_secret.json`, `token.json` or `config.json`
-(the `.gitignore` already excludes them).
+You create your own Google OAuth client. Never commit `client_secret.json`, `token.json`, `ims_token.txt` or
+`config.json` (the `.gitignore` already excludes them).
 
 ## Tests
 

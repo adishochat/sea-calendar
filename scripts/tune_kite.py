@@ -3,7 +3,8 @@
 """
 tune_kite.py - check the kite forecast rule against what really happened, and find better settings.
 
-Not deployed: run it from a Claude cloud session (or any machine with network), never needed on the server.
+Run it on the server (from the deploy clone or a working clone): the IMS key lives there, in the app's folder
+next to the Google sign-in (~/.sea-calendar/ims_token.txt). It only reads; it never touches the calendar.
 
 What really happened, per day:
   1. the user's report in data/kite_days.csv (hit / miss / false) wins;
@@ -15,8 +16,8 @@ What really happened, per day:
 What the forecast said: Open-Meteo's Previous Runs API, per model, 1..3 days before (lead 0 = same day). The rule
 itself is sea_calendar.kite_forecast_windows, so the result matches what the calendar would have shown.
 
-The IMS API needs a key: a network secret for api.ims.gov.il (header Authorization: ApiToken <key>), or
-IMS_API_TOKEN in the environment. Downloads are cached in --cache, so a rerun fetches only new days.
+The IMS API needs a key, read from ~/.sea-calendar/ims_token.txt (one line; IMS_API_TOKEN in the environment
+wins if set). Downloads are cached in --cache, so a rerun fetches only new days.
 
   python3 scripts/tune_kite.py --from 2026-12-17 --to 2026-12-31
 """
@@ -41,6 +42,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPORTS_PATH = os.path.join(REPO, "data", "kite_days.csv")
 CACHE_DIR = os.path.expanduser("~/.cache/sea-calendar-tune")
 IMS_API = "https://api.ims.gov.il/v1/envista"
+IMS_TOKEN_PATH = os.path.join(sc.HOME, "ims_token.txt")   # next to token.json / client_secret.json; never committed
 STATIONS = ("HADERA PORT", "ZIKHRON YAAQOV")      # names as IMS lists them; Caesarea has no IMS station
 MS_TO_KN = 1.94384
 OUTCOMES = {"hit", "miss", "false"}               # hit/miss: kite day (forecast was / wasn't there); false: no kite
@@ -94,7 +96,10 @@ def cached_json(url, cache, headers=None):
 
 def ims_headers():
     token = os.environ.get("IMS_API_TOKEN")
-    return {"Authorization": "ApiToken " + token} if token else {}   # else the network secret adds it
+    if not token and os.path.exists(IMS_TOKEN_PATH):
+        with open(IMS_TOKEN_PATH, encoding="utf-8") as f:
+            token = f.read().strip()
+    return {"Authorization": "ApiToken " + token} if token else {}
 
 
 def ims_get(path):
@@ -102,8 +107,8 @@ def ims_get(path):
         return sc.http_json(IMS_API + path, headers=ims_headers(), timeout=60)
     except RuntimeError as e:
         if "401" in str(e) or "403" in str(e):
-            raise RuntimeError("IMS key missing or refused: add a network secret for api.ims.gov.il "
-                               "(header Authorization: ApiToken <key>), or set IMS_API_TOKEN") from e
+            raise RuntimeError(f"IMS key missing or refused: put the key in {IMS_TOKEN_PATH} "
+                               "(one line, chmod 600)") from e
         raise
 
 
