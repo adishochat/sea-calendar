@@ -526,7 +526,41 @@ def event_description(cfg, w):
     return "\n".join(lines)
 
 
+def kite_forecast_description(cfg, w):
+    k = cfg["kite_forecast"]
+    hit = ", ".join(MODEL_LABELS.get(m, m) for m in w["models_hit"])
+    lines = [f"לפי {hit} ({len(w['models_hit'])} מתוך {w['models_avail']} מודלים עם נתונים; סף {k['min_wind_kn']} קשר)"]
+    for m, st in w["stats"].items():
+        gust = f", משבים {st['gust']:.0f}" if st.get("gust") is not None else ""
+        lines.append(f"{MODEL_LABELS.get(m, m)}: ממוצע {st['avg']:.0f} קשר, מקס׳ {st['max']:.0f}{gust}, "
+                     f"כיוון {compass(st['dir'])}")
+    n = w["lead_days"]
+    ahead = "תחזית מהיום" if n <= 0 else ("תחזית מיום אחד מראש" if n == 1 else f"תחזית {n} ימים מראש")
+    lines.append(ahead + (" – רחוקה, ודאות נמוכה." if n >= 4 else "."))
+    lines.append("הערכה מתחזית הרוח, לא התראה מ״יש משהו?״.")
+    lines.append(AUTO_NOTE)
+    return "\n".join(lines)
+
+
+def kite_forecast_body(cfg, w):
+    tz = cfg["timezone"]
+    return {
+        "summary": cfg["titles"]["kite_forecast"],
+        "description": kite_forecast_description(cfg, w),
+        "location": cfg["location"]["name"],
+        "start": {"dateTime": w["start"].isoformat(), "timeZone": tz},
+        "end": {"dateTime": w["end"].isoformat(), "timeZone": tz},
+        "transparency": "transparent",
+        "status": cfg["event_status"],
+        "colorId": COLORS["kite_forecast"],
+        "reminders": {"useDefault": False},
+        "extendedProperties": {"private": {"seaCal": "1", "kind": "kite_forecast", "date": w["date"].isoformat()}},
+    }
+
+
 def event_body(cfg, w):
+    if w["kind"] == "kite_forecast":
+        return kite_forecast_body(cfg, w)
     tz = cfg["timezone"]
     return {
         "summary": event_title(cfg, w),
@@ -678,7 +712,7 @@ def overlap(a_s, a_e, b_s, b_e):
     return max(dt.timedelta(0), min(a_e, b_e) - max(a_s, b_s))
 
 
-def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False):
+def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False, kinds=KIND_ORDER):
     """Make the managed events for `dates` match `windows`. Returns a list of change dicts.
     - events we did not create (no seaCal marker) are never touched
     - an event the user deleted is remembered and not recreated
@@ -700,7 +734,7 @@ def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False):
 
     changes = []
     for d in dates:
-        for kind in KIND_ORDER:
+        for kind in kinds:
             sig = f"{d.isoformat()}|{kind}"
             want = [w for w in windows if w["date"] == d and w["kind"] == kind]
             have = [e for e in existing
@@ -749,7 +783,7 @@ def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False):
 
 def describe_change(c):
     d = c["date"].strftime("%d/%m")
-    kind = "קייט" if c.get("kind") == "kite_alert" else "שחייה"
+    kind = {"kite_alert": "קייט", "kite_forecast": "קייט (תחזית)"}.get(c.get("kind"), "שחייה")
     if c["type"] == "removed":
         e = c["event"]
         return f"{d} {kind}: בוטל החלון {ev_time(e, 'start').strftime('%H:%M')}-{ev_time(e, 'end').strftime('%H:%M')}"
@@ -1001,13 +1035,35 @@ def kite_step(cfg, cal, cal_id, state, now, dry_run):
     """Kite windows from Gmail alerts. Any failure is a warning only: the swim sync must not depend on Gmail."""
     ka = cfg["kite_alerts"]
     if not ka.get("enabled"):
-        return []
+        return [], []
     try:
-        wanted = wanted_kite_alerts(fetch_alerts(cfg, now), now, ka["horizon_days"])
-        return sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, ka["horizon_days"], dry_run=dry_run)
+        alerts = fetch_alerts(cfg, now)
+        wanted = wanted_kite_alerts(alerts, now, ka["horizon_days"])
+        return sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, ka["horizon_days"], dry_run=dry_run), alerts
     except Exception as e:
         log(f"warning: kite alerts skipped: {e}")
-        return []
+        return [], []
+
+
+def kite_forecast_dates(cfg, today):
+    return [today + dt.timedelta(days=i) for i in range(cfg["kite_forecast"]["horizon_days"] + 1)]
+
+
+def kite_forecast_step(cfg, cal, cal_id, state, now, dry_run):
+    """Kite windows from the models, today .. today+horizon_days at every run. A failure is a warning only.
+    Returns (changes, the fetched forecast or None, the windows)."""
+    if not cfg["kite_forecast"].get("enabled"):
+        return [], None, []
+    try:
+        kf = fetch_kite_forecast(cfg, now.tzinfo)
+        dates = kite_forecast_dates(cfg, now.date())
+        windows = kite_forecast_windows(cfg, kf, dates, now.date())
+        changes = sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=dry_run,
+                                kinds=("kite_forecast",))
+        return changes, kf, windows
+    except Exception as e:
+        log(f"warning: kite forecast skipped: {e}")
+        return [], None, []
 
 
 def print_kite_check(alerts, wanted):
@@ -1144,17 +1200,31 @@ def run_sync(args, cfg, now):
     kite events in the calendar (so a kite event the user deleted is not reported)."""
     tz = now.tzinfo
     dates = dates_for_mode(cfg, args.mode, now.date())
-    data = fetch_all(cfg)
-    for w in data["warnings"]:
-        log("warning: " + w)
-    windows = evaluate(cfg, data, dates)
+    try:
+        data, swim_error = fetch_all(cfg), None
+    except Exception as e:   # the kite steps below still run; the run fails at the end
+        data, swim_error = None, e
+        log(f"error: swim forecast failed: {e}")
+    windows = []
+    if data:
+        for w in data["warnings"]:
+            log("warning: " + w)
+        windows = evaluate(cfg, data, dates)
     state = load_state()
     cal = GCal()
     cal_id = cal.ensure_calendar(cfg, state)
-    changes = sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=args.dry_run)
-    changes += kite_step(cfg, cal, cal_id, state, now, args.dry_run)
+    changes = []
+    if data:
+        changes += sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=args.dry_run)
+    alert_changes, _alerts = kite_step(cfg, cal, cal_id, state, now, args.dry_run)
+    forecast_changes, _kf, _kite_windows = kite_forecast_step(cfg, cal, cal_id, state, now, args.dry_run)
+    changes += alert_changes + forecast_changes
     if not args.dry_run:
         save_state(state)
+    if swim_error:
+        for line in (describe_change(c) for c in changes):
+            log(("[dry-run] " if args.dry_run else "") + line)
+        raise RuntimeError(f"forecast failed: {swim_error}") from swim_error
     upcoming = [w for w in windows if w["kind"] == "swim" and w["end"] > now]
     nxt = min(upcoming, key=lambda w: w["start"], default=None)
     week_start = dt.datetime.combine(now.date(), dt.time(0), tz)

@@ -111,3 +111,94 @@ class KiteForecastWindows(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeCal:
+    def __init__(self):
+        self.events, self.n = {}, 0
+
+    def ensure_calendar(self, cfg, state):
+        return "cal"
+
+    def list_managed(self, cal_id, tmin, tmax):
+        return [dict(e) for e in self.events.values() if tmin <= sc.ev_time(e, "start") < tmax]
+
+    def insert(self, cal_id, body):
+        self.n += 1
+        e = dict(body, id=f"e{self.n}")
+        self.events[e["id"]] = e
+        return e
+
+    def patch(self, cal_id, eid, body):
+        self.events[eid].update(body)
+
+    def delete(self, cal_id, eid):
+        del self.events[eid]
+
+
+def new_state():
+    return {"calendar_id": None, "created": {}, "dismissed": []}
+
+
+NOW = at(20, day=TODAY)
+
+
+class KiteForecastEvents(unittest.TestCase):
+    def window(self, today=TODAY):
+        return sc.kite_forecast_windows(cfg(), make_kf({"gfs_seamless": GFS_D1, "icon_seamless": ICON_D1}),
+                                        [DAY], today)
+
+    def sync(self, cal, st, windows):
+        return sc.sync_calendar(cal, "cal", cfg(), st, windows, [DAY], NOW, kinds=("kite_forecast",))
+
+    def test_body_separate_from_alerts(self):
+        c = cfg()
+        w = self.window(today=DAY - dt.timedelta(days=3))[0]
+        b = sc.event_body(c, w)
+        self.assertEqual(b["summary"], "🪁 קייט – תחזית")
+        self.assertEqual(b["colorId"], "6")
+        self.assertEqual(b["location"], c["location"]["name"])
+        self.assertEqual(b["extendedProperties"]["private"]["kind"], "kite_forecast")
+        self.assertEqual((b["transparency"], b["status"], b["reminders"]), ("transparent", "tentative",
+                                                                            {"useDefault": False}))
+        self.assertIn("GFS", b["description"])
+        self.assertIn("ICON", b["description"])
+        self.assertIn("3 ימים מראש", b["description"])
+        self.assertIn(sc.AUTO_NOTE, b["description"])
+        self.assertNotEqual(b["summary"], c["titles"]["kite_yes"])
+        self.assertNotEqual(b["summary"], c["titles"]["kite_maybe"])
+
+    def test_sync_keeps_alert_event_same_hours(self):
+        cal, st = FakeCal(), new_state()
+        alert = cal.insert("cal", {"summary": "🪁 קייט – יש רוח",
+                                   "start": {"dateTime": at(10).isoformat()}, "end": {"dateTime": at(17).isoformat()},
+                                   "extendedProperties": {"private": {"seaCal": "1", "kind": "kite_alert",
+                                                                      "date": DAY.isoformat()}}})
+        ch = self.sync(cal, st, self.window())
+        self.assertEqual([(c["type"], c["kind"]) for c in ch], [("added", "kite_forecast")])
+        self.assertEqual(cal.events[alert["id"]]["summary"], "🪁 קייט – יש רוח")
+        self.assertEqual(len(cal.events), 2)
+        self.assertEqual(self.sync(cal, st, self.window()), [])
+
+
+    def test_forecast_drop_removes_only_forecast_event(self):
+        cal, st = FakeCal(), new_state()
+        self.sync(cal, st, self.window())
+        alert = cal.insert("cal", {"start": {"dateTime": at(10).isoformat()}, "end": {"dateTime": at(17).isoformat()},
+                                   "extendedProperties": {"private": {"seaCal": "1", "kind": "kite_alert",
+                                                                      "date": DAY.isoformat()}}})
+        ch = self.sync(cal, st, [])
+        self.assertEqual([(c["type"], c["kind"]) for c in ch], [("removed", "kite_forecast")])
+        self.assertEqual(list(cal.events), [alert["id"]])
+
+    def test_deleted_forecast_event_not_recreated(self):
+        cal, st = FakeCal(), new_state()
+        self.sync(cal, st, self.window())
+        cal.events.clear()
+        self.assertEqual(self.sync(cal, st, self.window()), [])
+        self.assertEqual(cal.events, {})
+
+    def test_change_line_says_forecast(self):
+        w = self.window()[0]
+        line = sc.describe_change({"type": "added", "kind": "kite_forecast", "date": DAY, "window": w})
+        self.assertIn("קייט (תחזית)", line)
