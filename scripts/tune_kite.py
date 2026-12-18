@@ -9,8 +9,8 @@ next to the Google sign-in (~/.sea-calendar/ims_token.txt). It only reads; it ne
 What really happened, per day:
   1. the user's report in data/kite_days.csv (hit / miss / false) wins;
   2. otherwise the measured wind at the IMS stations Hadera Port and Zikhron Ya'akov (the user: about the same
-     wind as at Dor): a kite day when either station measured at least --obs-min-kn from the sea side for an
-     unbroken hour of daylight;
+     wind as at Dor): a kite day when either station measured at least --obs-min-kn (in the kite forecast's
+     wind directions, all by default) for an unbroken hour of daylight;
   3. otherwise unknown, and the day is not counted at all (never assumed to be a false alarm).
 
 What the forecast said: Open-Meteo's Previous Runs API, per model, 1..3 days before (lead 0 = same day). The rule
@@ -46,12 +46,12 @@ IMS_TOKEN_PATH = os.path.join(sc.HOME, "ims_token.txt")   # next to token.json /
 STATIONS = ("HADERA PORT", "ZIKHRON YAAQOV")      # names as IMS lists them; Caesarea has no IMS station
 MS_TO_KN = 1.94384
 OUTCOMES = {"hit", "miss", "false"}               # hit/miss: kite day (forecast was / wasn't there); false: no kite
-OBS_MIN_KN = 12        # measured-wind bar; set it from a reported kite day (the tool prints those days' readings)
+OBS_MIN_KN = 18        # measured-wind bar, the user's choice (2026-12-19): 18 kn actual wind, any direction
 OBS_MIN_MINUTES = 60
 
-GRID_KN = range(10, 19)
+GRID_KN = range(12, 23)
 GRID_MODELS = (1, 2, 3)
-GRID_DIRECTIONS = ((180, 360), (200, 340), None)
+GRID_DIRECTIONS = (None, (180, 360), (200, 340))   # None = any direction (the user kites east wind too)
 
 
 # --------------------------------------------------------------------------- reports
@@ -152,7 +152,8 @@ def fetch_observed(start, end, tz, cache):
 
 def observed_kite(cfg, obs, sun, day, min_kn=OBS_MIN_KN, min_minutes=OBS_MIN_MINUTES):
     """(kite day?, longest passing spell) from 10-minute readings at any of the stations. A slot passes when a
-    station measured at least min_kn from the sea side (the kite forecast's direction filter), in daylight.
+    station measured at least min_kn in the kite forecast's directions (all, unless direction_filter is set), in
+    daylight.
     No readings that day: (None, None)."""
     if day not in sun:
         return None, None

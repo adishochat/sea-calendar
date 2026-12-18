@@ -64,6 +64,8 @@ least `min_window_minutes`, like swim.
 180° through 270° to 360° (south through west to north). East wind is offshore there: not kiteable, and dangerous.
 Found while building (2026-12-18): without it, the live forecast for 20–24/12 fired on 5 of 11 days, all on
 14–20 kn from 67–93° (east). 12-17 was from about 320° (NW). My call; `direction_filter: null` turns it off.
+**Changed the same day:** the user said east wind is also good, so the default is now `direction_filter: null` (any
+direction). The filter stays available as a setting, and the tuning tool still compares limited ranges.
 
 Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `direction_filter`
 (`{"from_deg": 180, "to_deg": 360}`), `horizon_days` (10), `history`, `history_days`.
@@ -194,3 +196,10 @@ weather stations at Hadera, Zikhron Ya'akov or Caesarea (about the same wind as 
 - Adjusting = changing the `kite_forecast` defaults in `DEFAULT_CONFIG` through a PR, with the user's OK.
 - Unverified until the key exists: the IMS station data format and units (parsed as m/s, `WS`/`WSmax`/`WD`
   channels, as the open-source wrapper ims-envista uses).
+
+## Addendum (2026-12-19): the user's thresholds
+
+"For all directions, I want at least 17 kt (forecast) and 18 kt (actual wind)." So `kite_forecast.min_wind_kn`
+is 17 (any direction) and the tuning tool's measured-wind bar (`OBS_MIN_KN`, `--obs-min-kn`) is 18. These are the
+user's numbers: the tuning tool may show how other values would have scored, but changing them is the user's call.
+On 2026-12-17 the 17 kn rule still fires the evening before (GFS 12:00 and 15:00–17:00), not 2 days before.

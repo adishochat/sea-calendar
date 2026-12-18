@@ -88,15 +88,15 @@ DEFAULT_CONFIG = {
                     "sender_name": "יש משהו?", "query": 'subject:("יש רוח" OR "עוד לא")'},
     # Kite windows from the wind forecast, kept apart from the email alerts. An hour counts when at least
     # min_models of the models (or all models with data that far ahead, if fewer) forecast min_wind_kn or more.
-    # 14 kn on any one model is what would have caught 2026-12-17 (GFS, the evening before). The wind must also come
-    # from the sea side: Dor faces west, so south through west to north (degrees, clockwise from_deg -> to_deg).
-    # East wind is offshore: not kiteable. null turns the check off. Every scheduled run also records what the
-    # models said in forecasts.sqlite, so the rule can be tuned later.
+    # The user's bar (2026-12-19): 17 kn forecast, any direction (east wind is good too). On 2026-12-17 GFS still
+    # fired the evening before at 17 kn (12:00 and 15:00-17:00). To limit it, set direction_filter to
+    # {"from_deg": ..., "to_deg": ...} (degrees the wind comes from, clockwise). Every scheduled run also records
+    # what the models said in forecasts.sqlite, so the rule can be tuned later.
     "kite_forecast": {"enabled": True,
                       "models": ["ecmwf_ifs025", "icon_seamless", "gfs_seamless", "meteofrance_seamless",
                                  "ukmo_seamless"],
-                      "min_wind_kn": 14, "min_models": 1, "horizon_days": 10,
-                      "direction_filter": {"from_deg": 180, "to_deg": 360},
+                      "min_wind_kn": 17, "min_models": 1, "horizon_days": 10,
+                      "direction_filter": None,
                       "history": True, "history_days": 730},
     "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
                "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי",
