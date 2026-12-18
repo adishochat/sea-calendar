@@ -64,6 +64,8 @@ least `min_window_minutes`, like swim.
 180° through 270° to 360° (south through west to north). East wind is offshore there: not kiteable, and dangerous.
 Found while building (2026-12-18): without it, the live forecast for 20–24/12 fired on 5 of 11 days, all on
 14–20 kn from 67–93° (east). 12-17 was from about 320° (NW). My call; `direction_filter: null` turns it off.
+**Changed the same day:** the user said east wind is also good, so the default is now `direction_filter: null` (any
+direction). The filter stays available as a setting, and the tuning tool still compares limited ranges.
 
 Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `direction_filter`
 (`{"from_deg": 180, "to_deg": 360}`), `horizon_days` (10), `history`, `history_days`.

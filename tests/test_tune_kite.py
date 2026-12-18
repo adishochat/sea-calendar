@@ -98,7 +98,9 @@ class Observed(unittest.TestCase):
     def test_short_weak_offshore_or_dark_is_not(self):
         self.assertFalse(tk.observed_kite(cfg(), {"H": readings(11, 12, 14)}, SUN, DAY, min_kn=12, min_minutes=70)[0])
         self.assertFalse(tk.observed_kite(cfg(), {"H": readings(11, 14, 10)}, SUN, DAY, min_kn=12)[0])
-        self.assertFalse(tk.observed_kite(cfg(), {"H": readings(11, 14, 16, direction=90)}, SUN, DAY, min_kn=12)[0])
+        sea = sc.deep_merge(cfg(), {"kite_forecast": {"direction_filter": {"from_deg": 180, "to_deg": 360}}})
+        self.assertFalse(tk.observed_kite(sea, {"H": readings(11, 14, 16, direction=90)}, SUN, DAY, min_kn=12)[0])
+        self.assertTrue(tk.observed_kite(cfg(), {"H": readings(11, 14, 16, direction=90)}, SUN, DAY, min_kn=12)[0])
         self.assertFalse(tk.observed_kite(cfg(), {"H": readings(17, 20, 16)}, SUN, DAY, min_kn=12)[0])
 
     def test_no_readings_is_unknown(self):
