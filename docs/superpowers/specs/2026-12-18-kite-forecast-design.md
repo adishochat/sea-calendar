@@ -60,7 +60,13 @@ failure of one never stops the other) (candidates: `ecmwf_ifs025`, `icon_seamles
 `min_models` models forecast an average wind of at least `min_wind_kn`, in daylight. Hours join into windows of at
 least `min_window_minutes`, like swim.
 
-Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `horizon_days` (10).
+**Wind direction.** A model counts for an hour only if its wind comes from the sea side: Dor faces west, so from
+180° through 270° to 360° (south through west to north). East wind is offshore there: not kiteable, and dangerous.
+Found while building (2026-12-18): without it, the live forecast for 20–24/12 fired on 5 of 11 days, all on
+14–20 kn from 67–93° (east). 12-17 was from about 320° (NW). My call; `direction_filter: null` turns it off.
+
+Settings (`kite_forecast` in `config.json`): `enabled`, `models`, `min_wind_kn`, `min_models`, `direction_filter`
+(`{"from_deg": 180, "to_deg": 360}`), `horizon_days` (10), `history`, `history_days`.
 Starting values: `min_wind_kn` 14, `min_models` 1 (from 2026-12-17, above).
 
 **Ten days, where available.** Models reach different distances (roughly: GFS and ECMWF 10+ days, ICON and UKMO about

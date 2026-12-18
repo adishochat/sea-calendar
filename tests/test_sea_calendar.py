@@ -211,6 +211,7 @@ class StatusFile(unittest.TestCase):
         self.kite = mock.Mock(return_value={"models": {}, "sun": {}})   # no network in tests
         for target, value in [("STATUS_PATH", self.path), ("fetch_all", self.fetch), ("fetch_alerts", self.alerts),
                               ("fetch_kite_forecast", self.kite),
+                              ("HISTORY_PATH", os.path.join(self.tmp.name, "forecasts.sqlite")),
                               ("GCal", lambda: self.cal), ("load_config", lambda: cfg(notify=False)),
                               ("load_state", new_state), ("save_state", lambda s: None)]:
             p = mock.patch.object(sc, target, value)
@@ -270,6 +271,10 @@ class StatusFile(unittest.TestCase):
         self.sync()
         s = self.status()
         self.assertEqual((s["nextKiteWindow"], s["kiteEventsThisWeek"], s["eventsThisWeek"]), (None, 0, 1))
+        import sqlite3
+        conn = sqlite3.connect(os.path.join(self.tmp.name, "forecasts.sqlite"))
+        self.assertEqual(conn.execute("SELECT models FROM fired").fetchall(), [("gfs_seamless",)])
+        conn.close()
 
     def test_scheduled_week_run_waits_but_manual_dry_and_gated_do_not(self):
         from unittest import mock

@@ -20,9 +20,9 @@ def cfg(**kf):
     return sc.deep_merge(sc.DEFAULT_CONFIG, {"kite_forecast": kf} if kf else {})
 
 
-def make_kf(models, day=DAY):
-    """models: {name: {hour: knots}}; sunrise 06:35, sunset 16:36 (as on 2026-12-17)."""
-    return {"models": {m: {at(h, day=day): {"kn": v, "gust": v + 5, "dir": 320} for h, v in hours.items()}
+def make_kf(models, day=DAY, direction=320):
+    """models: {name: {hour: knots}}; sunrise 06:35, sunset 16:36 (as on 2026-12-17); wind NW (320) unless given."""
+    return {"models": {m: {at(h, day=day): {"kn": v, "gust": v + 5, "dir": direction} for h, v in hours.items()}
                        for m, hours in models.items()},
             "sun": {day: (at(6, 35, day), at(16, 36, day))}}
 
@@ -96,6 +96,22 @@ class KiteForecastWindows(unittest.TestCase):
         w = self.windows({"gfs_seamless": calm(v=15)}, cfg(min_models=2))
         self.assertEqual(len(w), 1)
         self.assertEqual(w[0]["models_avail"], 1)
+
+    def test_offshore_east_wind_never_counts(self):
+        # 2026-12-18 forecast for 20-24/12: 14-20 kn from the east (67-93 deg), offshore at Dor
+        kf = make_kf({"gfs_seamless": calm(v=16), "meteofrance_seamless": calm(v=20)}, direction=85)
+        self.assertEqual(sc.kite_forecast_windows(cfg(), kf, [DAY], TODAY), [])
+
+    def test_direction_range_edges_and_off(self):
+        for d, n in [(180, 1), (270, 1), (360, 1), (0, 1), (179, 0), (10, 0)]:
+            kf = make_kf({"gfs_seamless": calm(v=16)}, direction=d)
+            self.assertEqual(len(sc.kite_forecast_windows(cfg(), kf, [DAY], TODAY)), n, d)
+        kf = make_kf({"gfs_seamless": calm(v=16)}, direction=85)
+        self.assertEqual(len(sc.kite_forecast_windows(cfg(direction_filter=None), kf, [DAY], TODAY)), 1)
+
+    def test_missing_direction_does_not_count(self):
+        kf = make_kf({"gfs_seamless": calm(v=16)}, direction=None)
+        self.assertEqual(sc.kite_forecast_windows(cfg(), kf, [DAY], TODAY), [])
 
     def test_short_spell_dropped(self):
         self.assertEqual(self.windows({"gfs_seamless": calm() | {17: 15}}), [])   # 17:00-17:06, dark after
@@ -202,3 +218,72 @@ class KiteForecastEvents(unittest.TestCase):
         w = self.window()[0]
         line = sc.describe_change({"type": "added", "kind": "kite_forecast", "date": DAY, "window": w})
         self.assertIn("קייט (תחזית)", line)
+
+
+class History(unittest.TestCase):
+    def setUp(self):
+        self.conn = sc.history_open(":memory:")
+        self.addCleanup(self.conn.close)
+        self.kf = make_kf({"gfs_seamless": calm() | GFS_D1, "icon_seamless": calm() | ICON_D1})
+        self.windows = sc.kite_forecast_windows(cfg(), self.kf, [DAY], TODAY)
+
+    def rows(self, sql):
+        return self.conn.execute(sql).fetchall()
+
+    def test_records_daylight_rows_and_fired(self):
+        sc.record_history(self.conn, cfg(), NOW, self.kf, self.windows, [])
+        hours = self.rows("SELECT DISTINCT valid_at FROM forecast ORDER BY valid_at")
+        self.assertEqual(hours[0][0], at(6).isoformat())       # the hour that holds sunrise 06:35
+        self.assertEqual(hours[-1][0], at(17).isoformat())     # dark at 17:06
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM forecast")[0][0], 2 * 12)
+        self.assertEqual(self.rows("SELECT DISTINCT lead_days FROM forecast"), [(1,)])
+        self.assertEqual(self.rows("SELECT wind_kn FROM forecast WHERE model='gfs_seamless' AND valid_at=?"
+                                   .replace("?", repr(at(15).isoformat()))), [(17.5,)])
+        self.assertEqual(self.rows("SELECT date, start, end_, models FROM fired"),
+                         [(DAY.isoformat(), at(10).isoformat(), at(17, 6).isoformat(), "gfs_seamless")])
+
+    def test_alert_days_recorded_once(self):
+        alert = {"id": "m1", "level": "yes", "spot": "קיסריה", "date": DAY, "start": at(12), "end": at(14),
+                 "received": at(9, day=TODAY)}
+        sc.record_history(self.conn, cfg(), NOW, None, [], [alert])
+        sc.record_history(self.conn, cfg(), NOW + dt.timedelta(hours=10), None, [], [alert])
+        self.assertEqual(self.rows("SELECT date, source, level, spot FROM kite_day"),
+                         [(DAY.isoformat(), "app", "yes", "קיסריה")])
+
+    def test_prunes_old_runs(self):
+        old, recent = NOW - dt.timedelta(days=731), NOW - dt.timedelta(days=10)
+        sc.record_history(self.conn, cfg(), old, self.kf, self.windows, [])
+        sc.record_history(self.conn, cfg(), recent, self.kf, self.windows, [])
+        sc.record_history(self.conn, cfg(), NOW, None, [], [])
+        runs = {r[0] for r in self.rows("SELECT run_at FROM forecast")}
+        self.assertEqual(runs, {recent.isoformat()})
+        self.assertEqual({r[0] for r in self.rows("SELECT run_at FROM fired")}, {recent.isoformat()})
+
+    def test_history_failure_is_warning(self):
+        from unittest import mock
+        with mock.patch.object(sc, "HISTORY_PATH", "/nonexistent-dir/x/forecasts.sqlite"), \
+                mock.patch.object(sc, "log") as log:
+            sc.history_step(cfg(), NOW, self.kf, self.windows, [])
+        self.assertIn("warning: forecast history skipped", log.call_args[0][0])
+
+    def test_history_off(self):
+        from unittest import mock
+        with mock.patch.object(sc, "history_open") as op:
+            sc.history_step(cfg(history=False), NOW, self.kf, self.windows, [])
+        op.assert_not_called()
+
+
+class CheckOutput(unittest.TestCase):
+    def test_prints_forecast_windows_and_hourly_models(self):
+        import io
+        from contextlib import redirect_stdout
+        kf = make_kf({"gfs_seamless": calm() | GFS_D1, "icon_seamless": calm() | ICON_D1})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sc.print_kite_forecast_check(cfg(), kf, [DAY], TODAY, hourly=True)
+        text = out.getvalue()
+        self.assertIn("קייט (תחזית)", text)
+        self.assertIn("10:00-17:06", text)
+        self.assertIn("GFS", text)
+        self.assertIn("15:00", text)
+        self.assertIn("17.5", text)
