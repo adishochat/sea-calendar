@@ -172,3 +172,21 @@ Model reach on 2026-12-18: ECMWF about 14 days, GFS about 15, ICON about 7, UKMO
 
 - How the description lays out per-model numbers.
 - Where in `print_check` the new lines go.
+
+## Addendum (2026-12-18): tuning from reports and measured wind
+
+The user will report when a forecast came true (`hit`) or when there was kite wind and no forecast (`miss`), and
+asked that the rule stay adjustable. They also said: don't assume an unreported day was a false alarm; use the
+weather stations at Hadera, Zikhron Ya'akov or Caesarea (about the same wind as Dor) if possible.
+
+- Reports go in `data/kite_days.csv` (`date,outcome,start,end,note`; outcome `hit` / `miss` / `false`).
+- Measured wind: the IMS Envista API, stations Hadera Port and Zikhron Ya'akov (Caesarea has no IMS station). The
+  public last-hour file has both, but only the last hour. The user chose the free IMS API key (history for any
+  date, usable from a cloud session) over saving the public file hourly on the server.
+- `scripts/tune_kite.py` (not deployed) decides what happened (report > measured wind > unknown, unknown never
+  counted), fetches what each model said 0–3 days before from Open-Meteo's Previous Runs API, runs the same
+  `kite_forecast_windows`, and ranks settings by kite days caught at a chosen lead within 33% false alarms. Leads with
+  a model missing (Open-Meteo refusals) are marked INCOMPLETE and never ranked.
+- Adjusting = changing the `kite_forecast` defaults in `DEFAULT_CONFIG` through a PR, with the user's OK.
+- Unverified until the key exists: the IMS station data format and units (parsed as m/s, `WS`/`WSmax`/`WD`
+  channels, as the open-source wrapper ims-envista uses).

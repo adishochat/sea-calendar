@@ -54,6 +54,19 @@ Added 2026-12-18 after 2026-12-17: kiteable wind at Dor from 11:30 until sunset,
 - History: every scheduled sync (not `--dry-run`) writes `~/.sea-calendar/forecasts.sqlite`: `forecast` (each model's daylight hours, with lead days), `fired` (the windows each run chose) and `kite_day` (the app's alert days). Rows older than `history_days` (730) are deleted. Days the user reports as kiteable are in the repo, `data/kite_days.csv`; to tune the rule later, compare the two. Python's built-in `sqlite3`: nothing to install, no cloud service, so it stays within Oracle Always Free. A database error only logs `warning: forecast history skipped: ...`.
 - `check` prints the forecast kite windows; `check --hourly` also prints each model's wind per hour.
 
+## When the user reports a kite day (tuning the forecast rule)
+
+The user tells you, in chat, when a forecast came true or when there was a kite slot with no forecast. They may also say a forecast was wrong. Do this, every time:
+
+1. Add a line to `data/kite_days.csv`: `date,outcome,start,end,note`. `outcome` is `hit` (a forecast event, and there was kite wind), `miss` (kite wind, no forecast event) or `false` (a forecast event, no kite wind). `start`/`end` (HH:MM) are optional. The user's activity is not private: this file is public on purpose.
+2. Run `python3 scripts/tune_kite.py --from <first date to check>` (default: from the first report to yesterday). It needs:
+   - the IMS key, saved as a network secret for `api.ims.gov.il` (header `Authorization: ApiToken <key>`). Without it the tool says so and uses only the reports. Never ask for the key in chat.
+   - Open-Meteo's Previous Runs API, which refuses bigger or repeated requests from the cloud with "Daily API request limit exceeded". The tool caches what it got; run it again later (or the next day). A lead marked INCOMPLETE is not counted and not ranked: never present it as a result.
+3. How it decides what really happened: the user's report wins. Otherwise the measured wind at the IMS stations Hadera Port and Zikhron Ya'akov (the user says they have about the same wind as Dor): a kite day when either measured at least `--obs-min-kn` (12 for now) from the sea side for an unbroken daylight hour. A day with neither is **unknown and not counted**: never assume an unreported day was a false alarm (user, 2026-12-18). Caesarea has no IMS station.
+4. Set the measured-wind bar from the user's kite days: for each `hit`/`miss` the tool prints what the stations read during the reported hours. If 12 kn would not have counted those days, rerun with a bar that does and say so.
+5. It scores the current rule and the top 5 settings (10–18 kn, 1–3 models, three direction ranges), for 1, 2 and 3 days ahead, ranked for `--lead` (1 = the evening before). The limit is 33% false alarms among measured days.
+6. If an option is clearly better, propose it to the user with the numbers. With their OK, change the defaults under `kite_forecast` in `DEFAULT_CONFIG` (`scripts/sea_calendar.py`) on a branch, open a PR, and merge only when they say so. The server picks it up on deploy; nothing to edit there. With fewer than about 5 known days, say the fit is thin.
+
 ## Runs and what they do to the calendar
 
 | Mode | When (default) | Dates |
@@ -126,5 +139,6 @@ After a change, `check` shows the effect without touching the calendar.
 - `scripts/sea_calendar.py`: the whole tool (`init`, `auth`, `check`, `sync`, `install-schedule`, `uninstall-schedule`)
 - `references/google-setup.md`: one-time Google Calendar and Gmail access (Hebrew)
 - `references/windguru.md`: enabling the optional WRF-9 source
-- `data/kite_days.csv`: kite days the user reported (for tuning the kite forecast)
+- `data/kite_days.csv`: the user's reports (hit / miss / false) for tuning the kite forecast
+- `scripts/tune_kite.py`: checks the kite rule against reports, IMS measured wind and past forecasts (not deployed)
 - `~/.sea-calendar/forecasts.sqlite` (server only, never committed): forecast history
