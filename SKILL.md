@@ -1,6 +1,6 @@
 ---
 name: sea-conditions-calendar
-description: Puts swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), plus kite windows from the "יש משהו?" email alerts (יש רוח / עוד לא – אולי) read from Gmail, and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, swim forecast events, kite alert events, "יש משהו?" alerts, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the swim thresholds (wind knots, wave height, hours), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
+description: Puts swimming windows into the user's Google Calendar based on sea forecasts (wind, waves, daylight) for Dor beach (חוף דור), plus kite windows from the "יש משהו?" email alerts (יש רוח / עוד לא – אולי) read from Gmail and from a multi-model wind forecast, and keeps them up to date - a week ahead, re-checked every morning for today and every evening for tomorrow. Use this skill whenever the user mentions the sea-conditions calendar, swim forecast events, kite alert events, "יש משהו?" alerts, "מצב ים", "יומן ים", "תחזית ים ליומן", sea-calendar, changing the swim or kite-forecast thresholds (wind knots, wave height, hours, wind direction), adding another beach, fixing or re-authorizing the Google Calendar sync, the launchd schedule, or the Windguru WRF-9 comparison, even if they do not say "skill".
 ---
 
 # Sea conditions calendar
@@ -24,7 +24,7 @@ Defaults (all editable in `~/.sea-calendar/config.json`):
 | Minimum window | 60 minutes |
 | Place | Dor beach, wind point 32.614, 34.910; wave point 32.62, 34.88 (slightly offshore so the grid cell is sea) |
 
-The tool's own kite estimate was dropped on 2026-12-04: a `kite` key left in an old `config.json` is ignored, and leftover estimate events (marker `kind: "kite"`) are neither updated nor deleted. Kite windows now come from email alerts (next section).
+The tool's first kite estimate was dropped on 2026-12-04: a `kite` key left in an old `config.json` is ignored, and leftover estimate events (marker `kind: "kite"`) are neither updated nor deleted. Kite windows now come from two separate sources: email alerts and a multi-model forecast (next two sections).
 
 **Sources.** Open-Meteo gives waves and wind. Windguru WRF-9 can be added as a second wind source (see `references/windguru.md`); it is off by default because Windguru has no documented public API and the endpoint is unverified. With two wind sources, a window where both pass is plain; a window where only one passes is kept but the title gets " (מקור אחד)" and the description says so. A source that has no data for an hour is not counted as disagreeing.
 
@@ -40,6 +40,19 @@ The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Ev
 - A deleted kite event is not recreated from the same alert; a newer alert for that day can create a new one.
 - Gmail problems never fail the run: the log says `warning: kite alerts skipped: ...` and the swim part runs as usual. `Gmail access missing` means the Gmail API is not enabled in the Cloud project or the sign-in predates Gmail access: enable it and run `auth` again (google-setup.md), then copy `token.json` to the server if it runs there.
 - `check` also prints the alerts it read and the kite events that would result.
+
+## Kite windows from the forecast
+
+Added 2026-12-18 after 2026-12-17: kiteable wind at Dor from 11:30 until sunset, no app alert, nothing in the calendar. The old single-model check would have missed it too; GFS showed 14–17.5 kn from 10:00 the evening before.
+
+- Separate from the alerts: title `🪁 קייט – תחזית`, orange, location = the beach, marker `kind: "kite_forecast"`. Neither kind ever changes or removes the other; both can show for the same hours.
+- Rule: an hour counts when at least `min_models` (1) of the models forecast `min_wind_kn` (14) or more **and** the wind comes from the sea side, 180°–360° (south through west to north). East wind at Dor is offshore: never counted. Hours join into daylight windows of at least 60 minutes, like swim. Set from the 12-17 occurrence only (the user chose no backtest); the user accepts up to about 33% false alarms.
+- Every run (all three modes) covers today through +10 days, in one Open-Meteo request of its own. Models reach different distances (about: ECMWF 14 days, GFS 15, ICON 7, UKMO 6, Météo-France 4), so days 8–10 rest on ECMWF and GFS. On a day with fewer models than `min_models`, all models that have data must agree.
+- The description lists each model's average, max, gusts and direction, which models fired, and how many days ahead it is ("רחוקה, ודאות נמוכה" from 4 days).
+- A failure only logs `warning: kite forecast skipped: ...`. A failed swim forecast no longer skips the kite steps: they run, then the run fails as before.
+- `status.json` is unchanged: its kite fields count only the app's alert events.
+- History: every scheduled sync (not `--dry-run`) writes `~/.sea-calendar/forecasts.sqlite`: `forecast` (each model's daylight hours, with lead days), `fired` (the windows each run chose) and `kite_day` (the app's alert days). Rows older than `history_days` (730) are deleted. Days the user reports as kiteable are in the repo, `data/kite_days.csv`; to tune the rule later, compare the two. Python's built-in `sqlite3`: nothing to install, no cloud service, so it stays within Oracle Always Free. A database error only logs `warning: forecast history skipped: ...`.
+- `check` prints the forecast kite windows; `check --hourly` also prints each model's wind per hour.
 
 ## Runs and what they do to the calendar
 
@@ -96,6 +109,7 @@ Edit `~/.sea-calendar/config.json`; only keys that differ from the defaults need
 - run times: `schedule`, then `install-schedule` again
 - hide partial-agreement windows: `include_partial: false`
 - kite alerts: `kite_alerts.enabled` (false turns them off), `lookback_days` (4), `horizon_days` (3), `sender_name`, `query` (Gmail search, without `newer_than`)
+- kite forecast: `kite_forecast.enabled`, `min_wind_kn` (14), `min_models` (1), `direction_filter` (`{"from_deg": 180, "to_deg": 360}`, `null` turns it off), `models`, `horizon_days` (10), `history` (true), `history_days` (730)
 
 After a change, `check` shows the effect without touching the calendar.
 
@@ -112,3 +126,5 @@ After a change, `check` shows the effect without touching the calendar.
 - `scripts/sea_calendar.py`: the whole tool (`init`, `auth`, `check`, `sync`, `install-schedule`, `uninstall-schedule`)
 - `references/google-setup.md`: one-time Google Calendar and Gmail access (Hebrew)
 - `references/windguru.md`: enabling the optional WRF-9 source
+- `data/kite_days.csv`: kite days the user reported (for tuning the kite forecast)
+- `~/.sea-calendar/forecasts.sqlite` (server only, never committed): forecast history
