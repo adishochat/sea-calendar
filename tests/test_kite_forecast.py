@@ -310,3 +310,60 @@ class CheckOutput(unittest.TestCase):
         self.assertIn("GFS", text)
         self.assertIn("15:00", text)
         self.assertIn("17.5", text)
+
+
+def alert(level, day=DAY, h0=12, h1=14, spot="קיסריה", mid=None):
+    return {"id": mid or f"{level}-{day}-{h0}-{spot}", "level": level, "spot": spot, "date": day,
+            "start": at(h0, day=day), "end": at(h1, day=day), "details": [], "link": None,
+            "received": at(9, day=TODAY)}
+
+
+def fwin(day=DAY, h0=10, h1=17):
+    return {"kind": "kite_forecast", "date": day, "start": at(h0, day=day), "end": at(h1, day=day),
+            "hours": [], "level": "single", "lead_days": 1, "models_hit": ["gfs_seamless"], "models_avail": 1,
+            "stats": {}}
+
+
+class KitePriority(unittest.TestCase):
+    """One kite source per day (user, 2026-12-19): יש רוח > תחזית > אולי."""
+
+    def test_yes_beats_forecast_whole_day(self):
+        a, w = sc.resolve_kite_priority([alert("yes", h0=12, h1=13)], [fwin(h0=15, h1=17)])
+        self.assertEqual([x["level"] for x in a], ["yes"])
+        self.assertEqual(w, [])
+
+    def test_forecast_beats_maybe_whole_day(self):
+        a, w = sc.resolve_kite_priority([alert("maybe", h0=7, h1=8)], [fwin(h0=15, h1=17)])
+        self.assertEqual(a, [])
+        self.assertEqual(len(w), 1)
+
+    def test_yes_beats_maybe_of_another_spot(self):
+        a, w = sc.resolve_kite_priority([alert("yes"), alert("maybe", spot="חוף דור")], [])
+        self.assertEqual([(x["level"], x["spot"]) for x in a], [("yes", "קיסריה")])
+
+    def test_other_days_untouched(self):
+        d1, d2 = DAY + dt.timedelta(days=1), DAY + dt.timedelta(days=2)
+        a, w = sc.resolve_kite_priority([alert("yes"), alert("maybe", day=d2)], [fwin(day=d1)])
+        self.assertEqual(sorted(x["level"] for x in a), ["maybe", "yes"])
+        self.assertEqual([x["date"] for x in w], [d1])
+
+    def test_unknown_source_uses_calendar_days(self):
+        # Gmail failed: a יש רוח already in the calendar still wins the day
+        a, w = sc.resolve_kite_priority(None, [fwin()], yes_days={DAY})
+        self.assertIsNone(a)
+        self.assertEqual(w, [])
+        # forecast failed: a forecast event already in the calendar still hides אולי
+        a, w = sc.resolve_kite_priority([alert("maybe")], None, forecast_days={DAY})
+        self.assertEqual(a, [])
+        self.assertIsNone(w)
+
+
+class CheckPriority(unittest.TestCase):
+    def test_forecast_window_on_yes_day_marked_hidden(self):
+        import io
+        from contextlib import redirect_stdout
+        kf = make_kf({"gfs_seamless": calm() | GFS_D1})
+        out = io.StringIO()
+        with redirect_stdout(out):
+            sc.print_kite_forecast_check(cfg(), kf, [DAY], TODAY, hidden_days={DAY})
+        self.assertIn("לא ייכנס ליומן: יש רוח באותו יום", out.getvalue())

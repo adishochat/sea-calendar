@@ -1049,18 +1049,75 @@ def fetch_alerts(cfg, now):
     return out
 
 
-def kite_step(cfg, cal, cal_id, state, now, dry_run):
-    """Kite windows from Gmail alerts. Any failure is a warning only: the swim sync must not depend on Gmail."""
+def kite_alerts_fetch(cfg, now):
+    """(alerts read, alerts to show) from Gmail; (None, None) when turned off or on failure (a warning only: the
+    swim sync must not depend on Gmail)."""
     ka = cfg["kite_alerts"]
     if not ka.get("enabled"):
-        return [], []
+        return None, None
     try:
         alerts = fetch_alerts(cfg, now)
-        wanted = wanted_kite_alerts(alerts, now, ka["horizon_days"])
-        return sync_kite_alerts(cal, cal_id, cfg, state, wanted, now, ka["horizon_days"], dry_run=dry_run), alerts
+        return alerts, wanted_kite_alerts(alerts, now, ka["horizon_days"])
     except Exception as e:
         log(f"warning: kite alerts skipped: {e}")
-        return [], []
+        return None, None
+
+
+def resolve_kite_priority(wanted, windows, yes_days=(), forecast_days=()):
+    """One kite source per day (user, 2026-12-19): יש רוח > תחזית > אולי, for the whole day and any spot.
+    wanted (app alerts) or windows (forecast windows) is None when that source is off or failed; then the days it
+    already has in the calendar (yes_days / forecast_days) stand in for it. Returns the filtered (wanted, windows)."""
+    yes = set(yes_days) | {a["date"] for a in wanted or [] if a["level"] == "yes"}
+    if windows is not None:
+        windows = [w for w in windows if w["date"] not in yes]
+    forecast = set(forecast_days) | {w["date"] for w in windows or []}
+    if wanted is not None:
+        wanted = [a for a in wanted if a["level"] == "yes" or (a["date"] not in yes and a["date"] not in forecast)]
+    return wanted, windows
+
+
+def kite_days_in_calendar(cal, cal_id, now, horizon_days, kind, level=None):
+    """Days with a kite event of this kind (and level) that has not ended, today .. today+horizon_days."""
+    tmin = dt.datetime.combine(now.date(), dt.time(0), now.tzinfo)
+    out = set()
+    for e in cal.list_managed(cal_id, tmin, tmin + dt.timedelta(days=horizon_days + 1)):
+        p = e.get("extendedProperties", {}).get("private", {})
+        if p.get("kind") == kind and (level is None or p.get("level") == level) and ev_time(e, "end") > now:
+            out.add(dt.date.fromisoformat(p["date"]))
+    return out
+
+
+def kite_steps(cfg, cal, cal_id, state, now, dry_run):
+    """Both kite sources, then one kite event source per day (resolve_kite_priority), then the calendar.
+    Returns (changes, alerts read, the forecast fetched or None, the forecast windows before priority) - the
+    last two go to the history as the rule's own decision."""
+    ka, kfc = cfg["kite_alerts"], cfg["kite_forecast"]
+    alerts, wanted = kite_alerts_fetch(cfg, now)
+    kf, windows = kite_forecast_fetch(cfg, now)
+    horizon = max(ka["horizon_days"], kfc["horizon_days"])
+    yes_days, forecast_days = set(), set()
+    try:
+        if wanted is None and ka.get("enabled"):
+            yes_days = kite_days_in_calendar(cal, cal_id, now, horizon, "kite_alert", "yes")
+        if windows is None and kfc.get("enabled"):
+            forecast_days = kite_days_in_calendar(cal, cal_id, now, horizon, "kite_forecast")
+    except Exception as e:
+        log(f"warning: could not read kite events: {e}")
+    shown_alerts, shown_windows = resolve_kite_priority(wanted, windows, yes_days, forecast_days)
+    changes = []
+    if shown_alerts is not None:
+        try:
+            changes += sync_kite_alerts(cal, cal_id, cfg, state, shown_alerts, now, ka["horizon_days"],
+                                        dry_run=dry_run)
+        except Exception as e:
+            log(f"warning: kite alerts skipped: {e}")
+    if shown_windows is not None:
+        try:
+            changes += sync_calendar(cal, cal_id, cfg, state, shown_windows, kite_forecast_dates(cfg, now.date()),
+                                     now, dry_run=dry_run, kinds=("kite_forecast",))
+        except Exception as e:
+            log(f"warning: kite forecast skipped: {e}")
+    return changes, alerts or [], kf, windows or []
 
 
 # --------------------------------------------------------------------------- forecast history (SQLite)
@@ -1125,21 +1182,17 @@ def kite_forecast_dates(cfg, today):
     return [today + dt.timedelta(days=i) for i in range(cfg["kite_forecast"]["horizon_days"] + 1)]
 
 
-def kite_forecast_step(cfg, cal, cal_id, state, now, dry_run):
-    """Kite windows from the models, today .. today+horizon_days at every run. A failure is a warning only.
-    Returns (changes, the fetched forecast or None, the windows)."""
+def kite_forecast_fetch(cfg, now):
+    """(forecast, windows) from the models, today .. today+horizon_days; (None, None) when turned off or on
+    failure (a warning only)."""
     if not cfg["kite_forecast"].get("enabled"):
-        return [], None, []
+        return None, None
     try:
         kf = fetch_kite_forecast(cfg, now.tzinfo)
-        dates = kite_forecast_dates(cfg, now.date())
-        windows = kite_forecast_windows(cfg, kf, dates, now.date())
-        changes = sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=dry_run,
-                                kinds=("kite_forecast",))
-        return changes, kf, windows
+        return kf, kite_forecast_windows(cfg, kf, kite_forecast_dates(cfg, now.date()), now.date())
     except Exception as e:
         log(f"warning: kite forecast skipped: {e}")
-        return [], None, []
+        return None, None
 
 
 def print_kite_check(alerts, wanted):
@@ -1198,7 +1251,8 @@ def print_check(cfg, data, windows, dates, hourly=False):
                 h += HOUR
 
 
-def print_kite_forecast_check(cfg, kf, dates, today, hourly=False):
+def print_kite_forecast_check(cfg, kf, dates, today, hourly=False, hidden_days=()):
+    """hidden_days: days a יש רוח alert wins (one kite source per day), so the window won't be in the calendar."""
     k = cfg["kite_forecast"]
     windows = kite_forecast_windows(cfg, kf, dates, today)
     print(f"\nקייט (תחזית): לפחות {k['min_models']} מודלים עם {k['min_wind_kn']} קשר ומעלה")
@@ -1206,8 +1260,9 @@ def print_kite_forecast_check(cfg, kf, dates, today, hourly=False):
         print("  אין חלון")
     for w in windows:
         hit = ", ".join(MODEL_LABELS.get(m, m) for m in w["models_hit"])
+        hidden = "  – לא ייכנס ליומן: יש רוח באותו יום" if w["date"] in hidden_days else ""
         print(f"  {w['date'].strftime('%a %d/%m')}  קייט (תחזית)  {w['start'].strftime('%H:%M')}-"
-              f"{w['end'].strftime('%H:%M')}  {hit}  ({w['lead_days']} ימים מראש)")
+              f"{w['end'].strftime('%H:%M')}  {hit}  ({w['lead_days']} ימים מראש){hidden}")
     if not hourly:
         return
     names = list(kf["models"])
@@ -1234,20 +1289,28 @@ def cmd_check(args):
     dates = [today + dt.timedelta(days=i) for i in range(n)]
     data = fetch_all(cfg)
     print_check(cfg, data, evaluate(cfg, data, dates), dates, hourly=args.hourly)
+    now = dt.datetime.now(tz)
+    kf = windows = alerts = wanted = None
     if cfg["kite_forecast"].get("enabled"):
         try:
             kf = fetch_kite_forecast(cfg, tz)
-            print_kite_forecast_check(cfg, kf, kite_forecast_dates(cfg, today), today, hourly=args.hourly)
+            windows = kite_forecast_windows(cfg, kf, kite_forecast_dates(cfg, today), today)
         except Exception as e:
             print(f"! kite forecast: {e}")
     ka = cfg["kite_alerts"]
     if ka.get("enabled"):
-        now = dt.datetime.now(tz)
         try:
             alerts = fetch_alerts(cfg, now)
-            print_kite_check(alerts, wanted_kite_alerts(alerts, now, ka["horizon_days"]))
+            wanted = wanted_kite_alerts(alerts, now, ka["horizon_days"])
         except Exception as e:
             print(f"! kite alerts: {e}")
+    shown_alerts, shown_windows = resolve_kite_priority(wanted, windows)   # one kite source per day
+    if kf is not None:
+        hidden = {w["date"] for w in windows} - {w["date"] for w in shown_windows}
+        print_kite_forecast_check(cfg, kf, kite_forecast_dates(cfg, today), today, hourly=args.hourly,
+                                  hidden_days=hidden)
+    if alerts is not None:
+        print_kite_check(alerts, shown_alerts)
 
 
 def should_run(now, only_hour=None, only_weekday=None):
@@ -1326,9 +1389,8 @@ def run_sync(args, cfg, now):
     changes = []
     if data:
         changes += sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=args.dry_run)
-    alert_changes, alerts = kite_step(cfg, cal, cal_id, state, now, args.dry_run)
-    forecast_changes, kf, kite_windows = kite_forecast_step(cfg, cal, cal_id, state, now, args.dry_run)
-    changes += alert_changes + forecast_changes
+    kite_changes, alerts, kf, kite_windows = kite_steps(cfg, cal, cal_id, state, now, args.dry_run)
+    changes += kite_changes
     if not args.dry_run:
         save_state(state)
         history_step(cfg, now, kf, kite_windows, alerts)

@@ -276,14 +276,15 @@ class KiteInSync(StatusFile):
         self.assertEqual(kinds, ["kite_alert", "swim"])
         self.assertEqual(self.status()["eventsThisWeek"], 1)
 
-    def kite_alert(self, aid, level, start, end, spot="קיסריה"):
-        d = self.day
+    def kite_alert(self, aid, level, start, end, spot="קיסריה", days_later=0):
+        d = self.day + dt.timedelta(days=days_later)
         return {"id": aid, "level": level, "spot": spot, "date": d,
                 "start": dt.datetime.combine(d, dt.time(start), TZ), "end": dt.datetime.combine(d, dt.time(end), TZ),
                 "details": [], "link": None, "received": dt.datetime.now(TZ)}
 
     def test_status_reports_next_kite_window_and_count(self):
-        self.alerts.return_value = [self.kite_alert("late", "maybe", 15, 17, spot="דור"),
+        # the אולי is a day later: on the same day a יש רוח would hide it (one kite source per day)
+        self.alerts.return_value = [self.kite_alert("late", "maybe", 15, 17, spot="דור", days_later=1),
                                     self.kite_alert("early", "yes", 12, 14)]
         self.sync()
         s = self.status()
