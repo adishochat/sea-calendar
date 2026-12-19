@@ -35,6 +35,7 @@ The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Ev
 - Two types: "יש רוח" (title `🪁 קייט – יש רוח`, green) and "עוד לא – אולי" (title `🪁 קייט – אולי`, yellow). Location is the spot (e.g. קיסריה); the description has the wind lines from the email and the link.
 - The app alerts up to 72 hours ahead, so kite events cover today through +3 days.
 - A "יש רוח" for a day removes that day's earlier "אולי" events for the same spot, even if the hours differ. A newer alert of the same type with overlapping hours replaces the older one. Other windows stay.
+- **One kite source per day** (user, 2026-12-19: "don't put double events"): יש רוח > תחזית > אולי, for the whole day and any spot. A "יש רוח" hides that day's forecast event and any "אולי"; a forecast event hides that day's "אולי". When the higher one goes away, the lower one comes back at the next run. If Gmail or the forecast fails in a run, the kite events already in the calendar stand in for that source, so a failure doesn't bring back a double.
 - New alerts show up at the next scheduled run (06:00, 20:00, Sunday 08:15–10:00). An alert at noon for the same afternoon appears only at 20:00: the user chose this over a separate hourly run.
 - Emails are matched by the sender name "יש משהו?" and the subject format, not by address (it changed once). Forwarded copies are ignored. Gmail is never modified.
 - A deleted kite event is not recreated from the same alert; a newer alert for that day can create a new one.
@@ -45,7 +46,7 @@ The user gets alerts from the "יש משהו?" app (goupwind.co.il) in Gmail. Ev
 
 Added 2026-12-18 after 2026-12-17: kiteable wind at Dor from 11:30 until sunset, no app alert, nothing in the calendar. The old single-model check would have missed it too; GFS showed 14–17.5 kn from 10:00 the evening before.
 
-- Separate from the alerts: title `🪁 קייט – תחזית`, orange, location = the beach, marker `kind: "kite_forecast"`. Neither kind ever changes or removes the other; both can show for the same hours.
+- Separate from the alerts: title `🪁 קייט – תחזית`, orange, location = the beach, marker `kind: "kite_forecast"`. Only one kite source shows per day: יש רוח > תחזית > אולי (see the alerts section). `check` marks a forecast window a "יש רוח" hides. The history (`fired`) still records every window the rule chose, hidden or not.
 - Rule: an hour counts when at least `min_models` (1) of the models forecast `min_wind_kn` (17) or more, from any direction. Both are the user's choice (2026-12-19: "for all directions, at least 17 kt forecast"; east wind is good too). `direction_filter` can limit the direction if that ever changes. Hours join into daylight windows of at least 60 minutes, like swim. At 17 kn, 12-17 still fires the evening before (GFS, 12:00 and 15:00–17:00), not 2 days before. The user accepts up to about 33% false alarms.
 - Every run (all three modes) covers today through +10 days, in one Open-Meteo request of its own. Models reach different distances (about: ECMWF 14 days, GFS 15, ICON 7, UKMO 6, Météo-France 4), so days 8–10 rest on ECMWF and GFS. On a day with fewer models than `min_models`, all models that have data must agree.
 - The description lists each model's average, max, gusts and direction, which models fired, and how many days ahead it is ("רחוקה, ודאות נמוכה" from 4 days).

@@ -47,8 +47,8 @@ forecasts.
 
 - Location: the beach name from settings. The description lists, per model, average and max wind, gusts and
   direction for the window, plus the line saying it is an automatic estimate.
-- Both kinds may exist for the same day and hours; neither affects the other (my call: the user asked for them to be
-  kept separate, and seeing both agree is itself useful).
+- ~~Both kinds may exist for the same day and hours.~~ Changed 2026-12-19, see the last addendum: one kite source
+  per day.
 - Tentative, shows as free, no reminders, same calendar ("תחזית ים"), like every other event.
 - A deleted forecast event is not recreated for that day (same as swim events).
 
@@ -203,3 +203,14 @@ weather stations at Hadera, Zikhron Ya'akov or Caesarea (about the same wind as 
 is 17 (any direction) and the tuning tool's measured-wind bar (`OBS_MIN_KN`, `--obs-min-kn`) is 18. These are the
 user's numbers: the tuning tool may show how other values would have scored, but changing them is the user's call.
 On 2026-12-17 the 17 kn rule still fires the evening before (GFS 12:00 and 15:00–17:00), not 2 days before.
+
+## Addendum (2026-12-19): no double kite events
+
+"Don't put double events. יש רוח > תחזית." Asked further, the user chose: **יש רוח > תחזית > אולי**, and **one kite
+source per day** (the higher one wins the whole day, any spot, not only overlapping hours).
+
+- `resolve_kite_priority(wanted, windows)` filters before either source is synced, so the lower events are removed
+  (or never added) and come back if the higher one disappears.
+- If one source fails in a run, the days it already has in the calendar stand in for it.
+- `status.json` keeps its shape; its kite fields count the app alert events actually in the calendar.
+- History keeps the rule's own decision: `fired` records forecast windows before this filter.

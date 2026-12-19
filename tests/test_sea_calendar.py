@@ -276,6 +276,49 @@ class StatusFile(unittest.TestCase):
         self.assertEqual(conn.execute("SELECT models FROM fired").fetchall(), [("gfs_seamless",)])
         conn.close()
 
+    def kite_day(self, kn=18):
+        return {"models": {"gfs_seamless": {at(h, day=self.day): {"kn": kn, "gust": 22, "dir": 90}
+                                            for h in range(10, 16)}},
+                "sun": {self.day: (at(6, 35, self.day), at(16, 36, self.day))}}
+
+    def alert(self, level):
+        now = dt.datetime.now(TZ)
+        return {"id": "m-" + level, "level": level, "spot": "קיסריה", "date": self.day,
+                "start": at(12, day=self.day), "end": at(14, day=self.day), "details": [], "link": None,
+                "received": now}
+
+    def kinds(self):
+        return sorted((e["extendedProperties"]["private"]["kind"], e["extendedProperties"]["private"].get("level"))
+                      for e in self.cal.events.values() if e["extendedProperties"]["private"]["kind"] != "swim")
+
+    def test_no_double_kite_events_yes_wins(self):
+        self.kite.return_value = self.kite_day()
+        self.alerts.return_value = [self.alert("yes")]
+        self.sync()
+        self.assertEqual(self.kinds(), [("kite_alert", "yes")])
+
+    def test_no_double_kite_events_forecast_beats_maybe(self):
+        self.kite.return_value = self.kite_day()
+        self.alerts.return_value = [self.alert("maybe")]
+        self.sync()
+        self.assertEqual(self.kinds(), [("kite_forecast", None)])
+
+    def test_later_yes_replaces_forecast_event(self):
+        self.kite.return_value = self.kite_day()
+        self.sync()
+        self.assertEqual(self.kinds(), [("kite_forecast", None)])
+        self.alerts.return_value = [self.alert("yes")]
+        self.sync()
+        self.assertEqual(self.kinds(), [("kite_alert", "yes")])
+
+    def test_gmail_down_keeps_yes_day_free_of_forecast(self):
+        self.alerts.return_value = [self.alert("yes")]
+        self.sync()
+        self.alerts.side_effect = RuntimeError("gmail down")
+        self.kite.return_value = self.kite_day()
+        self.sync()
+        self.assertEqual(self.kinds(), [("kite_alert", "yes")])
+
     def test_scheduled_week_run_waits_but_manual_dry_and_gated_do_not(self):
         from unittest import mock
         hour = dt.datetime.now(TZ).hour
