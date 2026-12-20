@@ -246,3 +246,127 @@ class ImsKey(unittest.TestCase):
     def test_key_file_is_ignored_by_git(self):
         with open(os.path.join(os.path.dirname(__file__), "..", ".gitignore"), encoding="utf-8") as f:
             self.assertIn("ims_token.txt", f.read().split())
+
+
+class ObservedFetch(unittest.TestCase):
+    """IMS docs (API explanation PDF): /stations/{id}/data/daily/YYYY/MM/DD gives one day. One request per station
+    per day; past days are cached, today is fetched live."""
+
+    STATIONS = [{"stationId": 46, "name": "HADERA PORT"}, {"stationId": 45, "name": "ZIKHRON YAAQOV"}]
+
+    def test_one_daily_request_per_station_and_day(self):
+        from unittest import mock
+        urls = []
+
+        def fake_cached(url, cache, headers=None):
+            urls.append(url)
+            return {"data": []}
+        with mock.patch.object(tk, "ims_get", return_value=self.STATIONS), \
+                mock.patch.object(tk, "cached_json", side_effect=fake_cached):
+            tk.fetch_observed(dt.date(2026, 12, 17), dt.date(2026, 12, 19), TZ, "/nonexistent",
+                              today=dt.date(2026, 12, 22))
+        self.assertEqual(sorted(urls), sorted(f"{tk.IMS_API}/stations/{sid}/data/daily/2026/12/{d}"
+                                              for sid in (46, 45) for d in (17, 18, 19)))
+
+    def test_today_fetched_live_not_cached(self):
+        from unittest import mock
+        live = []
+
+        def fake_get(path):
+            if path == "/stations":
+                return self.STATIONS
+            live.append(path)
+            return {"data": []}
+        with mock.patch.object(tk, "ims_get", side_effect=fake_get), \
+                mock.patch.object(tk, "cached_json", return_value={"data": []}) as cached:
+            tk.fetch_observed(dt.date(2026, 12, 19), dt.date(2026, 12, 20), TZ, "/nonexistent",
+                              today=dt.date(2026, 12, 20))
+        self.assertEqual(cached.call_count, 2)        # 19/12 for both stations
+        self.assertEqual(sorted(live), ["/stations/45/data/daily/2026/12/20", "/stations/46/data/daily/2026/12/20"])
+
+    def test_days_merged_per_station(self):
+        from unittest import mock
+        day = lambda d: {"data": [{"datetime": f"2026-12-{d}T12:00:00+02:00",
+                                   "channels": [{"name": "WS", "value": 9.0, "status": 1, "valid": True}]}]}
+        with mock.patch.object(tk, "ims_get", return_value=self.STATIONS), \
+                mock.patch.object(tk, "cached_json", side_effect=lambda u, c, h=None: day(u[-2:])):
+            obs = tk.fetch_observed(dt.date(2026, 12, 17), dt.date(2026, 12, 18), TZ, "/x", today=dt.date(2026, 12, 22))
+        self.assertEqual(sorted(t.day for t in obs["HADERA PORT"]), [17, 18])
+
+
+class ImsTimesAndStatus(unittest.TestCase):
+    """IMS page: times are always Israel standard time (winter, UTC+2), also in summer."""
+
+    def rec(self, when, status=1, valid=True):
+        return {"data": [{"datetime": when, "channels": [
+            {"name": "WS", "value": 10.0, "status": status, "valid": valid},
+            {"name": "WD", "value": 90, "status": 1, "valid": True}]}]}
+
+    def test_offset_kept(self):
+        obs = tk.parse_ims_data(self.rec("2026-07-01T12:00:00+02:00"), TZ)
+        self.assertEqual(list(obs), [dt.datetime(2026, 7, 1, 13, 0, tzinfo=TZ)])     # summer local = +1 h
+
+    def test_naive_time_is_israel_standard_time(self):
+        winter = tk.parse_ims_data(self.rec("2026-12-17T12:00:00"), TZ)
+        summer = tk.parse_ims_data(self.rec("2026-07-01T12:00:00"), TZ)
+        self.assertEqual(list(winter), [dt.datetime(2026, 12, 17, 12, 0, tzinfo=TZ)])
+        self.assertEqual(list(summer), [dt.datetime(2026, 7, 1, 13, 0, tzinfo=TZ)])
+
+    def test_status_2_dropped(self):
+        self.assertEqual(tk.parse_ims_data(self.rec("2026-12-17T12:00:00+02:00", status=2), TZ), {})
+        self.assertEqual(tk.parse_ims_data(self.rec("2026-12-17T12:00:00+02:00", valid=False), TZ), {})
+
+
+class Credit(unittest.TestCase):
+    def test_output_credits_ims(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
+            f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
+        self.addCleanup(os.unlink, f.name)
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts", return_value=({1: {"models": {}, "sun": SUN}}, SUN, {})), \
+                mock.patch.object(tk, "fetch_observed", return_value={"HADERA PORT": readings(11, 13, 19)}), \
+                redirect_stdout(out):
+            tk.main(["--from", "2026-12-17", "--to", "2026-12-17", "--leads", "1", "--reports", f.name])
+        self.assertIn(tk.IMS_CREDIT, out.getvalue())
+        self.assertIn("השירות המטאורולוגי", tk.IMS_CREDIT)
+
+
+class DailyLines(unittest.TestCase):
+    def test_every_day_printed_with_reading_counts(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        d2, d3 = dt.date(2026, 12, 18), dt.date(2026, 12, 19)
+        sun = {DAY: SUN[DAY], d2: (at(6, 36, d2), at(16, 37, d2)), d3: (at(6, 36, d3), at(16, 37, d3))}
+        obs = {"HADERA PORT": readings(11, 16, 19) | readings(11, 16, 8, day=d2),
+               "ZIKHRON YAAQOV": readings(11, 12, 5)}
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
+            f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
+        self.addCleanup(os.unlink, f.name)
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts", return_value=({1: {"models": {}, "sun": sun}}, sun, {})), \
+                mock.patch.object(tk, "fetch_observed", return_value=obs), redirect_stdout(out):
+            tk.main(["--from", "2026-12-17", "--to", "2026-12-19", "--leads", "1", "--reports", f.name])
+        text = out.getvalue()
+        self.assertIn("Thu 17/12  report=miss   measured=kite", text)
+        self.assertIn("Fri 18/12  report=-      measured=no", text)
+        self.assertIn("Sat 19/12  report=-      measured=no readings", text)
+        self.assertIn("HADERA PORT 30, ZIKHRON YAAQOV 6", text)     # readings that day, per station
+        self.assertIn("Known days: 2 (1 kite)", text)
+
+
+class CacheEmpty(unittest.TestCase):
+    def test_empty_answer_not_cached(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as cache:
+            with mock.patch.object(sc, "http_json", return_value={}) as get:
+                tk.cached_json("https://example.invalid/a", cache)
+                tk.cached_json("https://example.invalid/a", cache)
+            self.assertEqual(get.call_count, 2)          # asked again: an empty day may fill in later
+            with mock.patch.object(sc, "http_json", return_value={"data": [1]}) as get:
+                tk.cached_json("https://example.invalid/b", cache)
+                tk.cached_json("https://example.invalid/b", cache)
+            self.assertEqual(get.call_count, 1)

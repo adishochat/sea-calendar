@@ -44,7 +44,12 @@ CACHE_DIR = os.path.expanduser("~/.cache/sea-calendar-tune")
 IMS_API = "https://api.ims.gov.il/v1/envista"
 IMS_TOKEN_PATH = os.path.join(sc.HOME, "ims_token.txt")   # next to token.json / client_secret.json; never committed
 STATIONS = ("HADERA PORT", "ZIKHRON YAAQOV")      # names as IMS lists them; Caesarea has no IMS station
-MS_TO_KN = 1.94384
+MS_TO_KN = 1.94384                                # IMS units: WS / WSmax in m/s, WD in degrees
+IMS_STANDARD_TIME = dt.timezone(dt.timedelta(hours=2))   # IMS times are always Israel standard time, also in summer
+# IMS terms of use, section 3: whoever uses the data credits IMS prominently and says it is not responsible for it
+IMS_CREDIT = ("מקור נתוני הרוח הנמדדת: השירות המטאורולוגי הישראלי (השמ\"ט). השמ\"ט אינו אחראי למידע ולשימוש בו "
+              "ואינו צד לפרסום זה. / Measured wind: Israel Meteorological Service (IMS); IMS is not responsible "
+              "for the data or its use and is not a party to this publication.")
 OUTCOMES = {"hit", "miss", "false"}               # hit/miss: kite day (forecast was / wasn't there); false: no kite
 OBS_MIN_KN = 18        # measured-wind bar, the user's choice (2026-12-19): 18 kn actual wind, any direction
 OBS_MIN_MINUTES = 60
@@ -86,6 +91,8 @@ def cached_json(url, cache, headers=None):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     data = sc.http_json(url, headers=headers or {}, timeout=60)
+    if not data or (isinstance(data, dict) and not any(data.values())):   # empty: may fill in later, don't keep
+        return data
     os.makedirs(cache, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
@@ -124,29 +131,39 @@ def ims_station_ids(stations, names):
 
 
 def parse_ims_data(raw, tz):
-    """IMS station data -> {time: {"kn", "gust", "dir"}}, 10-minute readings. Invalid readings are dropped."""
+    """IMS station data -> {time: {"kn", "gust", "dir"}}, 10-minute readings. A channel counts only when IMS marks
+    it valid (valid true, status 1). A time without an offset is Israel standard time (IMS docs)."""
     out = {}
     for rec in raw.get("data", []):
-        ch = {c["name"]: c["value"] for c in rec.get("channels", []) if c.get("valid", True)}
+        ch = {c["name"]: c["value"] for c in rec.get("channels", [])
+              if c.get("valid", True) and c.get("status", 1) == 1}
         if ch.get("WS") is None:
             continue
-        t = dt.datetime.fromisoformat(rec["datetime"]).astimezone(tz)
+        t = dt.datetime.fromisoformat(rec["datetime"])
+        t = (t if t.tzinfo else t.replace(tzinfo=IMS_STANDARD_TIME)).astimezone(tz)
         out[t] = {"kn": ch["WS"] * MS_TO_KN,
                   "gust": ch["WSmax"] * MS_TO_KN if ch.get("WSmax") is not None else None,
                   "dir": ch.get("WD")}
     return out
 
 
-def fetch_observed(start, end, tz, cache):
+def fetch_observed(start, end, tz, cache, today=None):
+    """10-minute readings per station, start .. end, one request per station per day (IMS's daily endpoint, so no
+    guessing whether a range's end date is included). Past days are cached; today is partial and fetched live."""
     ids = ims_station_ids(ims_get("/stations"), STATIONS)
+    today = today or dt.date.today()
     out = {}
     for name, sid in ids.items():
-        url = f"{IMS_API}/stations/{sid}/data?from={start:%Y/%m/%d}&to={end:%Y/%m/%d}"
-        try:
-            raw = cached_json(url, cache, ims_headers()) if end < dt.date.today() else ims_get(url[len(IMS_API):])
-        except RuntimeError as e:
-            raise RuntimeError(f"IMS {name}: {e}") from e
-        out[name] = parse_ims_data(raw, tz)
+        out[name] = {}
+        d = start
+        while d <= end:
+            path = f"/stations/{sid}/data/daily/{d:%Y/%m/%d}"
+            try:
+                raw = ims_get(path) if d >= today else cached_json(IMS_API + path, cache, ims_headers())
+            except RuntimeError as e:
+                raise RuntimeError(f"IMS {name} {d}: {e}") from e
+            out[name].update(parse_ims_data(raw, tz))
+            d += dt.timedelta(days=1)
     return out
 
 
@@ -336,10 +353,11 @@ def main(argv=None):
         measured, spell = observed_kite(cfg, obs, sun, d, min_kn=a.obs_min_kn) if obs else (None, None)
         truths[d] = truth(reports.get(d), measured)
         r = reports.get(d)
-        if r or measured:
-            span = f"{spell[0]:%H:%M}-{spell[1]:%H:%M}" if spell else "-"
-            print(f"  {d:%a %d/%m}  report={r['outcome'] if r else '-':5}  measured={measured}  spell {span}"
-                  + (f"  ({r['note']})" if r and r["note"] else ""))
+        label = "-" if not obs else {True: "kite", False: "no", None: "no readings"}[measured]
+        span = f"  spell {spell[0]:%H:%M}-{spell[1]:%H:%M}" if measured and spell else ""
+        counts = ", ".join(f"{n} {sum(1 for t in rd if t.date() == d)}" for n, rd in obs.items())
+        print(f"  {d:%a %d/%m}  report={r['outcome'] if r else '-':5}  measured={label}{span}"
+              + (f"  readings: {counts}" if obs else "") + (f"  ({r['note']})" if r and r["note"] else ""))
         if r and r["outcome"] in ("hit", "miss") and obs:   # what the stations read on a known kite day
             for name, readings in obs.items():
                 vals = [x for t, x in sorted(readings.items()) if t.date() == d
@@ -350,6 +368,8 @@ def main(argv=None):
                           f"{max((v['gust'] or 0) for v in vals):.1f}")
     known = sum(1 for t in truths.values() if t is not None)
     print(f"Known days: {known} ({sum(1 for t in truths.values() if t)} kite)")
+    if obs:
+        print(IMS_CREDIT)
 
     def show(label, row):
         print(f"\n{label}: {fmt_settings(row['settings'])}")
