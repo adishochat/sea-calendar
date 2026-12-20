@@ -101,8 +101,9 @@ DEFAULT_CONFIG = {
     "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
                "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי",
                "kite_forecast": "🪁 קייט – תחזית"},
-    # Links at the end of the swim and kite-forecast events. {lat} and {lon} are the location's wind point.
-    "links": [{"label": "Windy", "url": "https://www.windy.com/{lat}/{lon}?{lat},{lon},11"}],
+    # Links at the end of the swim and kite-forecast events, e.g. {"label": "...", "url": "https://..."}.
+    # {lat} and {lon} in the URL are the location's wind point. None by default (user, 2026-12-20).
+    "links": [],
     "event_status": "tentative",
     "notify": True,
     "schedule": {
@@ -974,7 +975,7 @@ def wanted_kite_alerts(alerts, now, horizon_days):
                   key=lambda k: k["start"])
 
 
-AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar). אפשר למחוק אירוע – הוא לא יחזור."
+AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar)."
 
 
 ALERT_AVG_RE = re.compile(r"(\d+(?:\.\d+)?)\s*קשר בממוצע")

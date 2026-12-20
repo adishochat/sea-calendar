@@ -32,8 +32,9 @@ The tool's first kite estimate was dropped on 2026-12-04: a `kite` key left in a
 location is a plain name: `חוף דור` for swim and forecast kite, the alert's spot (e.g. `קיסריה`) for alerts. The
 description opens with one short line, direction in Hebrew (8 points), average wind, top gust:
 `צפונית, 18 גאסט 25`. Swim adds the highest wave and the water temperature (Open-Meteo marine
-`sea_surface_temperature`): `מערבית, 6 גאסט 9 · גל 0.4 מ׳ · מים 21°`. Then the links in `links` (swim and forecast
-kite; default Windy at the wind point) and the auto-update note. Per-source and per-model numbers are only in `check`.
+`sea_surface_temperature`): `מערבית, 6 גאסט 9 · גל 0.4 מ׳ · מים 21°`. Then any links set in `links` (swim and forecast
+kite; none by default, the user asked for no Windy link) and `נוצר ומתעדכן אוטומטית (sea-calendar).` A deleted event
+still does not come back; the description no longer says so (user, 2026-12-20). Per-source and per-model numbers are only in `check`.
 
 ## Kite windows from email alerts
 
@@ -56,7 +57,7 @@ Added 2026-12-18 after 2026-12-17: kiteable wind at Dor from 11:30 until sunset,
 - Separate from the alerts: title `🪁 קייט – תחזית`, orange, location = the beach, marker `kind: "kite_forecast"`. Only one kite source shows per day: יש רוח > תחזית > אולי (see the alerts section). `check` marks a forecast window a "יש רוח" hides. The history (`fired`) still records every window the rule chose, hidden or not.
 - Rule: an hour counts when at least `min_models` (1) of the models forecast `min_wind_kn` (17) or more, from any direction. Both are the user's choice (2026-12-19: "for all directions, at least 17 kt forecast"; east wind is good too). `direction_filter` can limit the direction if that ever changes. Hours join into daylight windows of at least 60 minutes, like swim. At 17 kn, 12-17 still fires the evening before (GFS, 12:00 and 15:00–17:00), not 2 days before. The user accepts up to about 33% false alarms.
 - Every run (all three modes) covers today through +10 days, in one Open-Meteo request of its own. Models reach different distances (about: ECMWF 14 days, GFS 15, ICON 7, UKMO 6, Météo-France 4), so days 8–10 rest on ECMWF and GFS. On a day with fewer models than `min_models`, all models that have data must agree.
-- The description: the short summary from the models that fired (average of their averages, top gust, mean direction), then `טווח בין המודלים 13–18 · 2 מתוך 5 מודלים` (the averages of all models with data), then the links.
+- The description: the short summary from the models that fired (average of their averages, top gust, mean direction), then `טווח בין המודלים 13–18 · 2 מתוך 5 מודלים` (the averages of all models with data).
 - A failure only logs `warning: kite forecast skipped: ...`. A failed swim forecast no longer skips the kite steps: they run, then the run fails as before.
 - `status.json` is unchanged: its kite fields count only the app's alert events.
 - History: every scheduled sync (not `--dry-run`) writes `~/.sea-calendar/forecasts.sqlite`: `forecast` (each model's daylight hours, with lead days), `fired` (the windows each run chose) and `kite_day` (the app's alert days). Rows older than `history_days` (730) are deleted. Days the user reports as kiteable are in the repo, `data/kite_days.csv`; to tune the rule later, compare the two. Python's built-in `sqlite3`: nothing to install, no cloud service, so it stays within Oracle Always Free. A database error only logs `warning: forecast history skipped: ...`.
@@ -128,7 +129,7 @@ Edit `~/.sea-calendar/config.json`; only keys that differ from the defaults need
 - hours: `daylight.start_offset_min`, `daylight.end_offset_min`; shortest window: `min_window_minutes`
 - another beach: `location` (lat/lon for wind, `wave_lat`/`wave_lon` slightly offshore). Several beaches need a second config and a second calendar name; the tool handles one location per config
 - run times: `schedule`, then `install-schedule` again
-- links in the events: `links`, a list of `{"label": ..., "url": ...}`; `{lat}` and `{lon}` in the URL are filled from `location`. `[]` shows none
+- links in the events: `links`, a list of `{"label": ..., "url": ...}`; `{lat}` and `{lon}` in the URL are filled from `location`. `[]` (the default) shows none
 - hide partial-agreement windows: `include_partial: false`
 - kite alerts: `kite_alerts.enabled` (false turns them off), `lookback_days` (4), `horizon_days` (3), `sender_name`, `query` (Gmail search, without `newer_than`)
 - kite forecast: `kite_forecast.enabled`, `min_wind_kn` (17), `min_models` (1), `direction_filter` (`null` = any direction, the default; e.g. `{"from_deg": 180, "to_deg": 360}` for south through west to north), `models`, `horizon_days` (10), `history` (true), `history_days` (730)

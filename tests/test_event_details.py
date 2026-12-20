@@ -11,7 +11,6 @@ import sea_calendar as sc  # noqa: E402
 from test_sea_calendar import FakeCal, at, cfg, DAY  # noqa: E402
 
 TZ = ZoneInfo("Asia/Jerusalem")
-WINDY = "Windy: https://www.windy.com/32.614/34.91?32.614,34.91,11"
 
 
 def kite_window(stats, hit, avail=5):
@@ -49,7 +48,6 @@ class KiteForecastDetails(unittest.TestCase):
         self.assertEqual(d.split("\n"), [
             "דרום-מערבית, 18 גאסט 25",                    # hit models only: avg of averages, top gust
             "טווח בין המודלים 13–18 · 2 מתוך 5 מודלים",    # all models with data
-            WINDY,
             sc.AUTO_NOTE])
 
     def test_one_model_has_no_range(self):
@@ -67,7 +65,7 @@ class SwimDetails(unittest.TestCase):
         w = swim_window({"open_meteo": {"avg": 6.3, "max": 8, "gust": 9.4, "dir": 280}},
                         {"avg": 0.3, "max": 0.4}, water=21.1)
         self.assertEqual(sc.event_description(cfg(), w).split("\n"),
-                         ["מערבית, 6 גאסט 9 · גל 0.4 מ׳ · מים 21°", WINDY, sc.AUTO_NOTE])
+                         ["מערבית, 6 גאסט 9 · גל 0.4 מ׳ · מים 21°", sc.AUTO_NOTE])
 
     def test_two_sources_take_the_stronger_wind_and_keep_partial_note(self):
         w = swim_window({"open_meteo": {"avg": 6.0, "max": 8, "gust": 9.0, "dir": 270},
@@ -81,9 +79,17 @@ class SwimDetails(unittest.TestCase):
         w = swim_window({"open_meteo": {"avg": 6, "max": 8, "gust": 9, "dir": 280}}, {"avg": 0.3, "max": 0.4})
         self.assertEqual(sc.event_body(cfg(), w)["location"], "חוף דור")
 
-    def test_no_links(self):
+    def test_no_links_by_default(self):
         w = swim_window({"open_meteo": {"avg": 6, "max": 8, "gust": 9, "dir": 280}}, {"avg": 0.3, "max": 0.4})
-        self.assertNotIn("http", sc.event_description(cfg(links=[]), w))
+        self.assertNotIn("http", sc.event_description(cfg(), w))
+
+    def test_configured_link(self):
+        w = swim_window({"open_meteo": {"avg": 6, "max": 8, "gust": 9, "dir": 280}}, {"avg": 0.3, "max": 0.4})
+        c = cfg(links=[{"label": "מפה", "url": "https://example.com/{lat},{lon}"}])
+        self.assertIn("מפה: https://example.com/32.614,34.91", sc.event_description(c, w))
+
+    def test_auto_note_is_short(self):
+        self.assertEqual(sc.AUTO_NOTE, "נוצר ומתעדכן אוטומטית (sea-calendar).")
 
     def test_stats_from_data(self):
         data = {"wind": {"open_meteo": {at(9): {"kn": 6, "dir": 270, "gust": 9},
