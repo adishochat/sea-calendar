@@ -320,7 +320,7 @@ def main(argv=None):
     p.add_argument("--from", dest="start", type=dt.date.fromisoformat)
     p.add_argument("--to", dest="end", type=dt.date.fromisoformat)
     p.add_argument("--reports", default=REPORTS_PATH)
-    p.add_argument("--leads", default="1,2,3", help="days ahead to check, e.g. 0,1,2,3")
+    p.add_argument("--leads", default="0,1,2,3", help="days ahead to check (default: all, 0 = same day)")
     p.add_argument("--lead", type=int, default=1, help="days ahead the ranking optimises for")
     p.add_argument("--obs-min-kn", type=float, default=OBS_MIN_KN)
     p.add_argument("--max-false-rate", type=float, default=0.33)
