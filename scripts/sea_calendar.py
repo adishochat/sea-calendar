@@ -101,6 +101,9 @@ DEFAULT_CONFIG = {
     "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
                "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי",
                "kite_forecast": "🪁 קייט – תחזית"},
+    # Links at the end of the swim and kite-forecast events, e.g. {"label": "...", "url": "https://..."}.
+    # {lat} and {lon} in the URL are the location's wind point. None by default (user, 2026-12-20).
+    "links": [],
     "event_status": "tentative",
     "notify": True,
     "schedule": {
@@ -242,7 +245,7 @@ def fetch_open_meteo(cfg, tz):
         "timezone": cfg["timezone"], "forecast_days": days})
     marine_url = "https://marine-api.open-meteo.com/v1/marine?" + urllib.parse.urlencode({
         "latitude": loc["wave_lat"], "longitude": loc["wave_lon"],
-        "hourly": "wave_height,wave_period,wave_direction",
+        "hourly": "wave_height,wave_period,wave_direction,sea_surface_temperature",
         "timezone": cfg["timezone"], "forecast_days": days})
     wind = with_retries(lambda: http_json(wind_url), cfg, "Open-Meteo forecast")
     marine = with_retries(lambda: http_json(marine_url), cfg, "Open-Meteo marine")
@@ -259,7 +262,8 @@ def fetch_open_meteo(cfg, tz):
     for i, t in enumerate(hm["time"]):
         waves[local_dt(t, tz)] = {
             "m": hm["wave_height"][i], "period": hm["wave_period"][i],
-            "dir": hm["wave_direction"][i]}
+            "dir": hm["wave_direction"][i],
+            "sst": (hm.get("sea_surface_temperature") or [None] * len(hm["time"]))[i]}
 
     sun = {}
     for i, d in enumerate(wind["daily"]["time"]):
@@ -318,6 +322,23 @@ def compass(deg):
     return names[int((deg % 360) / 22.5 + 0.5) % 16]
 
 
+HEB_DIRS = ["צפונית", "צפון-מזרחית", "מזרחית", "דרום-מזרחית", "דרומית", "דרום-מערבית", "מערבית", "צפון-מערבית"]
+
+
+def heb_dir(deg):
+    """The wind's direction (where it comes from) as a Hebrew word, 8 points. None stays None."""
+    if deg is None:
+        return None
+    return HEB_DIRS[int((deg % 360) / 45 + 0.5) % 8]
+
+
+def wind_summary(deg, avg, gust):
+    """The short line at the top of an event: "צפונית, 18 גאסט 25". deg may also be a ready Hebrew word."""
+    d = deg if isinstance(deg, str) else heb_dir(deg)
+    nums = f"{avg:.0f}" + (f" גאסט {gust:.0f}" if gust is not None else "")
+    return f"{d}, {nums}" if d else nums
+
+
 def mean_dir(vals):
     vals = [v for v in vals if v is not None]
     if not vals:
@@ -355,10 +376,13 @@ def window_stats(data, hours):
             stats["wind"][name] = {
                 "avg": sum(p["kn"] for p in pts) / len(pts),
                 "max": max(p["kn"] for p in pts),
+                "gust": max((p["gust"] for p in pts if p.get("gust") is not None), default=None),
                 "dir": mean_dir([p.get("dir") for p in pts])}
     wv = [data["waves"][h]["m"] for h in hours if h in data["waves"] and data["waves"][h].get("m") is not None]
     if wv:
         stats["wave"] = {"avg": sum(wv) / len(wv), "max": max(wv)}
+    sst = [data["waves"][h]["sst"] for h in hours if data["waves"].get(h, {}).get("sst") is not None]
+    stats["water"] = sum(sst) / len(sst) if sst else None
     return stats
 
 
@@ -517,6 +541,7 @@ def kite_forecast_windows(cfg, kf, dates, today):
 # --------------------------------------------------------------------------- event content
 
 def fmt_stats(w):
+    """Per-source lines for `check`."""
     lines = []
     labels = {"open_meteo": "Open-Meteo", "windguru": "Windguru WRF-9"}
     for name, s in w["stats"]["wind"].items():
@@ -525,7 +550,29 @@ def fmt_stats(w):
     if w["stats"]["wave"]:
         wv = w["stats"]["wave"]
         lines.append(f"גל: ממוצע {wv['avg']:.1f} מ׳, מקס׳ {wv['max']:.1f}")
+    if w["stats"].get("water") is not None:
+        lines.append(f"מים: {w['stats']['water']:.1f}°")
     return lines
+
+
+def link_lines(cfg):
+    loc = cfg["location"]
+    return [f"{l['label']}: " + l["url"].format(lat=loc["lat"], lon=loc["lon"]) for l in cfg.get("links") or []]
+
+
+def swim_summary(w):
+    """"מערבית, 6 גאסט 9 · גל 0.4 מ׳ · מים 21°". With several wind sources: the stronger wind and gust."""
+    winds = list(w["stats"]["wind"].values())
+    parts = []
+    if winds:
+        gusts = [s["gust"] for s in winds if s.get("gust") is not None]
+        parts.append(wind_summary(mean_dir([s.get("dir") for s in winds]), max(s["avg"] for s in winds),
+                                  max(gusts) if gusts else None))
+    if w["stats"].get("wave"):
+        parts.append(f"גל {w['stats']['wave']['max']:.1f} מ׳")
+    if w["stats"].get("water") is not None:
+        parts.append(f"מים {w['stats']['water']:.0f}°")
+    return " · ".join(parts)
 
 
 def event_title(cfg, w):
@@ -534,28 +581,32 @@ def event_title(cfg, w):
 
 
 def event_description(cfg, w):
-    lines = fmt_stats(w)
+    lines = [swim_summary(w)]
     notes = {"agree": "כל מקורות הרוח מסכימים.",
              "partial": "רק חלק ממקורות הרוח עומדים בתנאים – כדאי לבדוק שוב קרוב לזמן.",
              "single": ""}
     if notes[w["level"]]:
         lines.append(notes[w["level"]])
+    lines += link_lines(cfg)
     lines.append(AUTO_NOTE)
     return "\n".join(lines)
 
 
 def kite_forecast_description(cfg, w):
-    k = cfg["kite_forecast"]
-    hit = ", ".join(MODEL_LABELS.get(m, m) for m in w["models_hit"])
-    lines = [f"לפי {hit} ({len(w['models_hit'])} מתוך {w['models_avail']} מודלים עם נתונים; סף {k['min_wind_kn']} קשר)"]
-    for m, st in w["stats"].items():
-        gust = f", משבים {st['gust']:.0f}" if st.get("gust") is not None else ""
-        lines.append(f"{MODEL_LABELS.get(m, m)}: ממוצע {st['avg']:.0f} קשר, מקס׳ {st['max']:.0f}{gust}, "
-                     f"כיוון {compass(st['dir'])}")
-    n = w["lead_days"]
-    ahead = "תחזית מהיום" if n <= 0 else ("תחזית מיום אחד מראש" if n == 1 else f"תחזית {n} ימים מראש")
-    lines.append(ahead + (" – רחוקה, ודאות נמוכה." if n >= 4 else "."))
-    lines.append("הערכה מתחזית הרוח, לא התראה מ״יש משהו?״.")
+    """Summary from the models that fired, the spread of all models with data, links."""
+    hit = [w["stats"][m] for m in w["models_hit"] if m in w["stats"]]
+    lines = []
+    if hit:
+        gusts = [s["gust"] for s in hit if s.get("gust") is not None]
+        lines.append(wind_summary(mean_dir([s.get("dir") for s in hit]), sum(s["avg"] for s in hit) / len(hit),
+                                  max(gusts) if gusts else None))
+    count = f"{len(w['models_hit'])} מתוך {w['models_avail']} מודלים"
+    avgs = [s["avg"] for s in w["stats"].values()]
+    if len(avgs) > 1:
+        lines.append(f"טווח בין המודלים {min(avgs):.0f}–{max(avgs):.0f} · {count}")
+    else:
+        lines.append(count)
+    lines += link_lines(cfg)
     lines.append(AUTO_NOTE)
     return "\n".join(lines)
 
@@ -583,6 +634,7 @@ def event_body(cfg, w):
     return {
         "summary": event_title(cfg, w),
         "description": event_description(cfg, w),
+        "location": cfg["location"]["name"],
         "start": {"dateTime": w["start"].isoformat(), "timeZone": tz},
         "end": {"dateTime": w["end"].isoformat(), "timeZone": tz},
         "transparency": "transparent",
@@ -772,7 +824,7 @@ def sync_calendar(cal, cal_id, cfg, state, windows, dates, now, dry_run=False, k
                     used.add(best["id"])
                     moved = (ev_time(best, "start") != w["start"] or ev_time(best, "end") != w["end"])
                     retitled = best.get("summary") != body["summary"]
-                    redescribed = best.get("description") != body["description"]
+                    redescribed = any(best.get(k) != body.get(k) for k in ("description", "location"))
                     if moved or retitled or redescribed:
                         if not dry_run:
                             cal.patch(cal_id, best["id"], body)
@@ -923,20 +975,45 @@ def wanted_kite_alerts(alerts, now, horizon_days):
                   key=lambda k: k["start"])
 
 
-AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar). אפשר למחוק אירוע – הוא לא יחזור."
+AUTO_NOTE = "נוצר ומתעדכן אוטומטית (sea-calendar)."
+
+
+ALERT_AVG_RE = re.compile(r"(\d+(?:\.\d+)?)\s*קשר בממוצע")
+ALERT_GUST_RE = re.compile(r"משבים עד\s*(\d+(?:\.\d+)?)")
+ALERT_DEG_RE = re.compile(r"\((\d{1,3})°\)")
+ALERT_DIR_RE = re.compile(r"כיוון\s+([^,(]+?)\s*(?:\(|,|$)")
+
+
+def alert_summary(line):
+    """The app's wind line -> "דרום-מערבית, 18 גאסט 23", or None if it does not read as one."""
+    avg = ALERT_AVG_RE.search(line)
+    if not avg:
+        return None
+    gust, deg, word = ALERT_GUST_RE.search(line), ALERT_DEG_RE.search(line), ALERT_DIR_RE.search(line)
+    d = int(deg.group(1)) if deg else (word.group(1).strip() if word else None)
+    return wind_summary(d, float(avg.group(1)), float(gust.group(1)) if gust else None)
+
+
+def kite_alert_description(a):
+    """The first wind line from the email becomes the short summary; other lines (range, confidence) stay."""
+    lines = list(a["details"])
+    for i, line in enumerate(lines):
+        summary = alert_summary(line)
+        if summary:
+            lines = [summary] + lines[:i] + lines[i + 1:]
+            break
+    if a["link"]:
+        lines.append(a["link"])
+    lines.append(AUTO_NOTE)
+    return "\n".join(lines)
 
 
 def kite_event_body(cfg, a):
     key = "kite_" + a["level"]
-    lines = list(a["details"])
-    if a["link"]:
-        lines.append(a["link"])
-    lines.append(f"התראה התקבלה {a['received'].strftime('%d/%m %H:%M')}")
-    lines.append(AUTO_NOTE)
     tz = cfg["timezone"]
     return {
         "summary": cfg["titles"][key],
-        "description": "\n".join(lines),
+        "description": kite_alert_description(a),
         "location": a["spot"],
         "start": {"dateTime": a["start"].isoformat(), "timeZone": tz},
         "end": {"dateTime": a["end"].isoformat(), "timeZone": tz},
