@@ -29,8 +29,11 @@ curl -s -H "Authorization: ApiToken $(cat ~/.sea-calendar/ims_token.txt)" https:
 ## 4. Run the tuning tool
 
 ```
-cd ~ && { git -C sea-calendar-tune pull -q 2>/dev/null || git clone -q https://github.com/adishochat/sea-calendar.git sea-calendar-tune; } && python3 sea-calendar-tune/scripts/tune_kite.py --from 2026-12-17 --leads 0,1,2,3
+cd ~ && { git -C sea-calendar-tune pull -q 2>/dev/null || git clone -q https://github.com/adishochat/sea-calendar.git sea-calendar-tune; } && python3 sea-calendar-tune/scripts/tune_kite.py
 ```
+
+With no options it does a full tuning: from the first report in `data/kite_days.csv` to yesterday, 0–3 days ahead.
+After a new report, Claude gives a version of this command that runs the branch holding that report.
 
 It only reads (no calendar, Gmail or settings), and caches downloads in `~/.cache/sea-calendar-tune`.
 

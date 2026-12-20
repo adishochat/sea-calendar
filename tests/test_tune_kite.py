@@ -370,3 +370,24 @@ class CacheEmpty(unittest.TestCase):
                 tk.cached_json("https://example.invalid/b", cache)
                 tk.cached_json("https://example.invalid/b", cache)
             self.assertEqual(get.call_count, 1)
+
+
+class FullTuningByDefault(unittest.TestCase):
+    """The user (2026-12-20): tune only when they report a day, and then fully: every lead 0..3, from the first
+    report to yesterday, with no options needed."""
+
+    def test_default_run_checks_leads_0_to_3_from_first_report(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
+            f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
+        self.addCleanup(os.unlink, f.name)
+        kf = {"models": {}, "sun": SUN}
+        with mock.patch.object(tk, "fetch_forecasts", return_value=({l: kf for l in range(4)}, SUN, {})) as ff, \
+                mock.patch.object(tk, "fetch_observed", return_value={}), redirect_stdout(io.StringIO()):
+            tk.main(["--reports", f.name, "--no-ims"])
+        start, end, leads = ff.call_args[0][1], ff.call_args[0][2], ff.call_args[0][3]
+        self.assertEqual(start, DAY)
+        self.assertEqual(sorted(leads), [0, 1, 2, 3])
+        self.assertLess(end, dt.date.today())
