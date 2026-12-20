@@ -200,9 +200,8 @@ class KiteForecastEvents(unittest.TestCase):
         self.assertEqual(b["extendedProperties"]["private"]["kind"], "kite_forecast")
         self.assertEqual((b["transparency"], b["status"], b["reminders"]), ("transparent", "tentative",
                                                                             {"useDefault": False}))
-        self.assertIn("GFS", b["description"])
-        self.assertIn("ICON", b["description"])
-        self.assertIn("3 ימים מראש", b["description"])
+        self.assertEqual(b["description"].split("\n")[:2],
+                         ["צפון-מערבית, 16 גאסט 22", "טווח בין המודלים 10–16 · 1 מתוך 2 מודלים"])
         self.assertIn(sc.AUTO_NOTE, b["description"])
         self.assertNotEqual(b["summary"], c["titles"]["kite_yes"])
         self.assertNotEqual(b["summary"], c["titles"]["kite_maybe"])
