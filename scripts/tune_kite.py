@@ -137,13 +137,18 @@ def parse_ims_data(raw, tz):
     return out
 
 
-def fetch_observed(start, end, tz, cache):
+def fetch_observed(start, end, tz, cache, today=None):
+    """10-minute readings per station, start .. end. IMS's "to" date looks exclusive (2026-12-20: a 17-19/12 request
+    left 19/12 empty), so it asks one day more; readings are filtered by date later. A range that reaches today is
+    partial and is fetched live, never cached."""
     ids = ims_station_ids(ims_get("/stations"), STATIONS)
+    to = end + dt.timedelta(days=1)
+    live = to >= (today or dt.date.today())
     out = {}
     for name, sid in ids.items():
-        url = f"{IMS_API}/stations/{sid}/data?from={start:%Y/%m/%d}&to={end:%Y/%m/%d}"
+        url = f"{IMS_API}/stations/{sid}/data?from={start:%Y/%m/%d}&to={to:%Y/%m/%d}"
         try:
-            raw = cached_json(url, cache, ims_headers()) if end < dt.date.today() else ims_get(url[len(IMS_API):])
+            raw = ims_get(url[len(IMS_API):]) if live else cached_json(url, cache, ims_headers())
         except RuntimeError as e:
             raise RuntimeError(f"IMS {name}: {e}") from e
         out[name] = parse_ims_data(raw, tz)
@@ -336,10 +341,11 @@ def main(argv=None):
         measured, spell = observed_kite(cfg, obs, sun, d, min_kn=a.obs_min_kn) if obs else (None, None)
         truths[d] = truth(reports.get(d), measured)
         r = reports.get(d)
-        if r or measured:
-            span = f"{spell[0]:%H:%M}-{spell[1]:%H:%M}" if spell else "-"
-            print(f"  {d:%a %d/%m}  report={r['outcome'] if r else '-':5}  measured={measured}  spell {span}"
-                  + (f"  ({r['note']})" if r and r["note"] else ""))
+        label = "-" if not obs else {True: "kite", False: "no", None: "no readings"}[measured]
+        span = f"  spell {spell[0]:%H:%M}-{spell[1]:%H:%M}" if measured and spell else ""
+        counts = ", ".join(f"{n} {sum(1 for t in rd if t.date() == d)}" for n, rd in obs.items())
+        print(f"  {d:%a %d/%m}  report={r['outcome'] if r else '-':5}  measured={label}{span}"
+              + (f"  readings: {counts}" if obs else "") + (f"  ({r['note']})" if r and r["note"] else ""))
         if r and r["outcome"] in ("hit", "miss") and obs:   # what the stations read on a known kite day
             for name, readings in obs.items():
                 vals = [x for t, x in sorted(readings.items()) if t.date() == d

@@ -246,3 +246,56 @@ class ImsKey(unittest.TestCase):
     def test_key_file_is_ignored_by_git(self):
         with open(os.path.join(os.path.dirname(__file__), "..", ".gitignore"), encoding="utf-8") as f:
             self.assertIn("ims_token.txt", f.read().split())
+
+
+class ObservedFetch(unittest.TestCase):
+    def test_asks_one_day_past_the_end(self):
+        # 2026-12-20 run: 17-19/12 asked with to=19/12 gave "Known days: 2" of 3; IMS's "to" looks exclusive
+        from unittest import mock
+        urls = []
+
+        def fake_cached(url, cache, headers=None):
+            urls.append(url)
+            return {"data": []}
+        with mock.patch.object(tk, "ims_get", return_value=[{"stationId": 46, "name": "HADERA PORT"},
+                                                             {"stationId": 45, "name": "ZIKHRON YAAQOV"}]), \
+                mock.patch.object(tk, "cached_json", side_effect=fake_cached):
+            tk.fetch_observed(dt.date(2026, 12, 17), dt.date(2026, 12, 19), TZ, "/nonexistent",
+                              today=dt.date(2026, 12, 22))
+        self.assertEqual(len(urls), 2)
+        self.assertTrue(all("from=2026/12/17&to=2026/12/20" in u for u in urls), urls)
+
+    def test_recent_range_not_cached(self):
+        from unittest import mock
+        with mock.patch.object(tk, "ims_get", side_effect=[[{"stationId": 46, "name": "HADERA PORT"},
+                                                            {"stationId": 45, "name": "ZIKHRON YAAQOV"}],
+                                                           {"data": []}, {"data": []}]) as live, \
+                mock.patch.object(tk, "cached_json") as cached:
+            tk.fetch_observed(dt.date(2026, 12, 17), dt.date(2026, 12, 19), TZ, "/nonexistent",
+                              today=dt.date(2026, 12, 20))
+        cached.assert_not_called()          # to=20/12 is today: partial, must not be cached
+        self.assertEqual(live.call_count, 3)
+
+
+class DailyLines(unittest.TestCase):
+    def test_every_day_printed_with_reading_counts(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        d2, d3 = dt.date(2026, 12, 18), dt.date(2026, 12, 19)
+        sun = {DAY: SUN[DAY], d2: (at(6, 36, d2), at(16, 37, d2)), d3: (at(6, 36, d3), at(16, 37, d3))}
+        obs = {"HADERA PORT": readings(11, 16, 19) | readings(11, 16, 8, day=d2),
+               "ZIKHRON YAAQOV": readings(11, 12, 5)}
+        with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
+            f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
+        self.addCleanup(os.unlink, f.name)
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts", return_value=({1: {"models": {}, "sun": sun}}, sun, {})), \
+                mock.patch.object(tk, "fetch_observed", return_value=obs), redirect_stdout(out):
+            tk.main(["--from", "2026-12-17", "--to", "2026-12-19", "--leads", "1", "--reports", f.name])
+        text = out.getvalue()
+        self.assertIn("Thu 17/12  report=miss   measured=kite", text)
+        self.assertIn("Fri 18/12  report=-      measured=no", text)
+        self.assertIn("Sat 19/12  report=-      measured=no readings", text)
+        self.assertIn("HADERA PORT 30, ZIKHRON YAAQOV 6", text)     # readings that day, per station
+        self.assertIn("Known days: 2 (1 kite)", text)
