@@ -156,6 +156,21 @@ class AlertDetails(unittest.TestCase):
         self.assertEqual(b["description"].split("\n")[0], "צפון, 17")
 
 
+class SwimTitle(unittest.TestCase):
+    def test_title_says_forecast(self):
+        w = swim_window({"open_meteo": {"avg": 6, "max": 8, "gust": 9, "dir": 280}}, {"avg": 0.3, "max": 0.4})
+        self.assertEqual(sc.event_body(cfg(), w)["summary"], "🏊 שחייה – תחזית")
+
+    def test_old_title_is_renamed_in_place(self):
+        c, cal = cfg(), FakeCal()
+        w = swim_window({"open_meteo": {"avg": 6, "max": 8, "gust": 9, "dir": 280}}, {"avg": 0.3, "max": 0.4})
+        cal.insert("cal", dict(sc.event_body(c, w), summary="🏊 שחייה – הערכה"))
+        st = {"calendar_id": None, "created": {}, "dismissed": []}
+        sc.sync_calendar(cal, "cal", c, st, [w], [DAY], at(6))
+        self.assertEqual([e["summary"] for e in cal.events.values()], ["🏊 שחייה – תחזית"])
+        self.assertEqual(cal.calls, ["insert", "patch"])
+
+
 class LocationChangePatches(unittest.TestCase):
     def test_event_without_location_is_updated(self):
         c, cal = cfg(), FakeCal()

@@ -98,7 +98,7 @@ DEFAULT_CONFIG = {
                       "min_wind_kn": 17, "min_models": 1, "horizon_days": 10,
                       "direction_filter": None,
                       "history": True, "history_days": 730},
-    "titles": {"swim": "🏊 שחייה – הערכה", "partial_suffix": " (מקור אחד)",
+    "titles": {"swim": "🏊 שחייה – תחזית", "partial_suffix": " (מקור אחד)",
                "kite_yes": "🪁 קייט – יש רוח", "kite_maybe": "🪁 קייט – אולי",
                "kite_forecast": "🪁 קייט – תחזית"},
     # Links at the end of the swim and kite-forecast events, e.g. {"label": "...", "url": "https://..."}.

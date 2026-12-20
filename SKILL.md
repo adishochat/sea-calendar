@@ -95,7 +95,7 @@ Design choices worth knowing, because users will ask about them:
 
 - The weekly run starts at a **random time** each Sunday: the schedule still fires at 08:00, and the script then waits a random 15–120 minutes (`schedule.week.random_delay_minutes`), so it starts between 08:15 and 10:00. The user asked for this because Open-Meteo kept failing at exactly 08:00. The wait is read from the settings at run time, so the existing cron line keeps working and the VM's automatic update from `main` is enough: no `install-schedule` needed. Only scheduled runs wait (cron's `--only-hour`, launchd's `--scheduled`); manual runs and `--dry-run` start at once.
 
-- Events are **tentative, show as free, and titled "הערכה"** so a forecast never blocks real plans and is visibly an estimate.
+- Events are **tentative and show as free**, so a forecast never blocks real plans. Titles say where an event comes from (user, 2026-12-20): "תחזית" is our own reading of the forecast (`🏊 שחייה – תחזית`, `🪁 קייט – תחזית`); "יש רוח" and "אולי" are the app's alerts. Swim was called "הערכה" until 2026-12-20; existing events are renamed in place at the next run.
 - They live in their own calendar ("תחזית ים", created on first run) and carry a hidden marker. The tool never touches events without the marker.
 - If the user **deletes** an event, it is remembered and not recreated for that day.
 - Windows that already ended are left alone. Forecast changes that only alter the description update silently; added, moved or removed windows trigger a macOS notification.
