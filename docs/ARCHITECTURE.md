@@ -5,6 +5,10 @@ Read this before you change, merge or push anything in this repo.
 This repo is **public**, so this is a shortened version. The full system document (server, other apps, secrets) is
 kept in the private repos. Never copy server details, addresses, secret locations or personal data into this repo.
 
+The user's other public repo is [`alert`](https://github.com/adishochat/alert), a news alert service with a public
+sign-up page at https://alert.shochat.app. It has nothing to do with the kite alerts here, and neither app depends on
+the other. Its own docs cover it, and the rule above applies there too.
+
 ---
 
 ## 1. The one rule that matters most
@@ -62,7 +66,7 @@ goes back through a branch and a PR.
 A status page in another repo reads `~/.sea-calendar/status.json` and expects `lastRun` (with a UTC offset), `ok`,
 `nextSwimWindow`, `eventsThisWeek`, `nextKiteWindow` (`{start, end, level}` or null) and `kiteEventsThisWeek`. It
 shows the next swim and kite windows on its public page, so these fields carry times and the level only, never the
-spot or anything from the alert email. It flags the app if no run happened in the expected window. Don't rename or
+spot or anything from the kite alert email. It flags the app if no run happened in the expected window. Don't rename or
 remove these fields, or change when the file is written, without a matching change on the dashboard side. Ask the
 user to coordinate it.
 
