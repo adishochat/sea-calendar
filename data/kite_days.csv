@@ -1,4 +1,4 @@
 date,outcome,start,end,note
 2026-12-17,miss,11:30,16:36,"Wind at Dor from 11:30 until sunset; no ""יש משהו?"" alert and no forecast event"
-2026-12-24,miss,,,"Good wind at Dor; reported by voice on 12-25, read as no forecast event"
-2026-12-25,false,,,"No wind at Dor; reported by voice the same morning, read as a forecast event that didn't come true"
+2026-12-24,hit,,,"Good wind at Dor and a forecast event; reported by voice on 12-25"
+2026-12-25,false,,,"Forecast event but no wind at Dor; reported by voice the same morning"
