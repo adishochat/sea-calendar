@@ -20,14 +20,20 @@ The IMS API needs a key, read from ~/.sea-calendar/ims_token.txt (one line; IMS_
 wins if set). Downloads are cached in --cache, so a rerun fetches only new days.
 
   python3 scripts/tune_kite.py --from 2026-12-17 --to 2026-12-31
+
+--evening is the automatic run (sea_calendar.py tune, every evening): the same full tuning, today included, written
+to ~/.sea-calendar/kite_tuning.txt, with a few lines for the log. It only suggests; it never changes the rule.
 """
 import argparse
+import contextlib
 import csv
 import datetime as dt
 import hashlib
+import io
 import json
 import os
 import sys
+import tempfile
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,6 +49,7 @@ REPORTS_PATH = os.path.join(REPO, "data", "kite_days.csv")
 CACHE_DIR = os.path.expanduser("~/.cache/sea-calendar-tune")
 IMS_API = "https://api.ims.gov.il/v1/envista"
 IMS_TOKEN_PATH = os.path.join(sc.HOME, "ims_token.txt")   # next to token.json / client_secret.json; never committed
+REPORT_PATH = os.path.join(sc.HOME, "kite_tuning.txt")   # the last evening run's full output
 STATIONS = ("HADERA PORT", "ZIKHRON YAAQOV")      # names as IMS lists them; Caesarea has no IMS station
 MS_TO_KN = 1.94384                                # IMS units: WS / WSmax in m/s, WD in degrees
 IMS_STANDARD_TIME = dt.timezone(dt.timedelta(hours=2))   # IMS times are always Israel standard time, also in summer
@@ -53,6 +60,9 @@ IMS_CREDIT = ("מקור נתוני הרוח הנמדדת: השירות המטא�
 OUTCOMES = {"hit", "miss", "false"}               # hit/miss: kite day (forecast was / wasn't there); false: no kite
 OBS_MIN_KN = 18        # measured-wind bar, the user's choice (2026-12-19): 18 kn actual wind, any direction
 OBS_MIN_MINUTES = 60
+OBS_MIN_COVERAGE = 0.8   # a calm day needs readings from Hadera Port for this share of the daylight, else unknown
+EVENING_HOUR = 21        # from this local hour the day's light is over all year (latest: 20:21 in June)
+MIN_KNOWN_DAYS = 5       # fewer known days than this: the fit is thin, suggest nothing
 
 GRID_KN = range(12, 23)
 GRID_MODELS = (1, 2, 3)
@@ -85,7 +95,8 @@ def truth(report, measured):
 
 # --------------------------------------------------------------------------- cache + HTTP
 
-def cached_json(url, cache, headers=None):
+def cached_json(url, cache, headers=None, slim=None):
+    """slim: keep only what we use before storing (and returning) the answer."""
     path = os.path.join(cache, hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
@@ -93,6 +104,8 @@ def cached_json(url, cache, headers=None):
     data = sc.http_json(url, headers=headers or {}, timeout=60)
     if not data or (isinstance(data, dict) and not any(data.values())):   # empty: may fill in later, don't keep
         return data
+    if slim:
+        data = slim(data)
     os.makedirs(cache, exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f)
@@ -130,6 +143,14 @@ def ims_station_ids(stations, names):
     return out
 
 
+def slim_ims(raw):
+    """Only the wind channels, and only the fields parse_ims_data reads: the cache keeps a file per station and day."""
+    return {"data": [{"datetime": rec["datetime"],
+                      "channels": [{k: c[k] for k in ("name", "value", "status", "valid") if k in c}
+                                   for c in rec.get("channels", []) if c["name"] in ("WS", "WSmax", "WD")]}
+                     for rec in raw.get("data") or []]}
+
+
 def parse_ims_data(raw, tz):
     """IMS station data -> {time: {"kn", "gust", "dir"}}, 10-minute readings. A channel counts only when IMS marks
     it valid (valid true, status 1). A time without an offset is Israel standard time (IMS docs)."""
@@ -159,12 +180,18 @@ def fetch_observed(start, end, tz, cache, today=None):
         while d <= end:
             path = f"/stations/{sid}/data/daily/{d:%Y/%m/%d}"
             try:
-                raw = ims_get(path) if d >= today else cached_json(IMS_API + path, cache, ims_headers())
+                raw = ims_get(path) if d >= today else cached_json(IMS_API + path, cache, ims_headers(),
+                                                                              slim=slim_ims)
             except RuntimeError as e:
                 raise RuntimeError(f"IMS {name} {d}: {e}") from e
             out[name].update(parse_ims_data(raw, tz))
             d += dt.timedelta(days=1)
     return out
+
+
+def daylight(cfg, sun, day):
+    return (sun[day][0] + dt.timedelta(minutes=cfg["daylight"]["start_offset_min"]),
+            sun[day][1] + dt.timedelta(minutes=cfg["daylight"]["end_offset_min"]))
 
 
 def observed_kite(cfg, obs, sun, day, min_kn=OBS_MIN_KN, min_minutes=OBS_MIN_MINUTES):
@@ -174,8 +201,7 @@ def observed_kite(cfg, obs, sun, day, min_kn=OBS_MIN_KN, min_minutes=OBS_MIN_MIN
     No readings that day: (None, None)."""
     if day not in sun:
         return None, None
-    start = sun[day][0] + dt.timedelta(minutes=cfg["daylight"]["start_offset_min"])
-    end = sun[day][1] + dt.timedelta(minutes=cfg["daylight"]["end_offset_min"])
+    start, end = daylight(cfg, sun, day)
     flt = cfg["kite_forecast"].get("direction_filter")
     step = dt.timedelta(minutes=10)
     slots, seen = set(), False
@@ -195,6 +221,18 @@ def observed_kite(cfg, obs, sun, day, min_kn=OBS_MIN_KN, min_minutes=OBS_MIN_MIN
             best = cur
     ok = bool(best) and best[1] - best[0] >= dt.timedelta(minutes=min_minutes)
     return ok, best
+
+
+def measured_kite(cfg, obs, sun, day, min_kn=OBS_MIN_KN):
+    """observed_kite, but a day is calm only when Hadera Port covered it: Zikhron Ya'akov reads much less than Dor,
+    so without Hadera a windy day would look calm. A calm day with gaps is unknown (never assume)."""
+    ok, spell = observed_kite(cfg, obs, sun, day, min_kn=min_kn)
+    if ok is False:
+        start, end = daylight(cfg, sun, day)
+        n = sum(1 for t in obs.get(STATIONS[0], {}) if start <= t < end)
+        if n * dt.timedelta(minutes=10) < OBS_MIN_COVERAGE * (end - start):
+            return None, spell
+    return ok, spell
 
 
 # --------------------------------------------------------------------------- what the forecast said
@@ -304,6 +342,27 @@ def all_variants(cfg):
     return [variant(cfg, kn, m, d) for kn in GRID_KN for m in GRID_MODELS for d in GRID_DIRECTIONS]
 
 
+def day_outcome(was_kite, fired):
+    """hit / miss / false as in data/kite_days.csv, calm (no forecast, no wind) or unknown."""
+    if was_kite is None:
+        return "unknown"
+    return {(True, True): "hit", (True, False): "miss", (False, True): "false", (False, False): "calm"}[
+        (was_kite, fired)]
+
+
+def suggestion(current, ranked, lead, known):
+    """The best option that improves on the current rule at no cost: catches at least as many kite days with no more
+    false alarms, and is strictly better in one of them. None without one, or with too few known days."""
+    if known < MIN_KNOWN_DAYS:
+        return None
+    caught, false = (len(current["score"][lead][k]) for k in ("caught", "false"))
+    for r in ranked:
+        c, f = (len(r["score"][lead][k]) for k in ("caught", "false"))
+        if c >= caught and f <= false and (c, f) != (caught, false):
+            return r
+    return None
+
+
 # --------------------------------------------------------------------------- report
 
 def fmt_days(ds):
@@ -315,7 +374,7 @@ def fmt_settings(st):
     return f"{st['min_wind_kn']} kn, {st['min_models']} model(s), {d}"
 
 
-def main(argv=None):
+def main(argv=None, now=None):
     p = argparse.ArgumentParser(description="Check the kite forecast rule against reports and measured wind.")
     p.add_argument("--from", dest="start", type=dt.date.fromisoformat)
     p.add_argument("--to", dest="end", type=dt.date.fromisoformat)
@@ -326,34 +385,78 @@ def main(argv=None):
     p.add_argument("--max-false-rate", type=float, default=0.33)
     p.add_argument("--no-ims", action="store_true", help="use only the reports (no measured wind)")
     p.add_argument("--cache", default=CACHE_DIR)
+    p.add_argument("--evening", action="store_true",
+                   help=f"the automatic run: today included, full output in {REPORT_PATH}, a summary here")
     a = p.parse_args(argv)
+    if a.evening:
+        return evening(a, now)
+    return run(a, sc.deep_merge(sc.DEFAULT_CONFIG, {}), now)["code"]
 
-    cfg = sc.deep_merge(sc.DEFAULT_CONFIG, {})
+
+def evening(a, now=None):
+    """The full tuning with the rule the calendar really uses (config.json included), and a summary for the log.
+    The forecasts go to a temporary cache: their date range grows by a day every evening, so nothing is reused."""
+    cfg, out = sc.load_config(), io.StringIO()
+    now = now or dt.datetime.now(ZoneInfo(cfg["timezone"]))
+    try:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            r = run(a, cfg, now, forecast_cache=tmp)
+    except Exception as e:   # the next evening covers this day too
+        sc.log(f"ERROR: {e}")
+        return 1
+    with open(REPORT_PATH, "w", encoding="utf-8") as f:
+        f.write(f"{now:%Y-%m-%d %H:%M}\n{out.getvalue()}")
+
+    def counts(row):
+        s = row["score"][a.lead]
+        return f"caught {len(s['caught'])}, missed {len(s['missed'])}, false {len(s['false'])}"
+    day, cur = r["day"], r["current"]
+    s = cur["score"][a.lead]
+    if a.lead in r["incomplete"]:
+        sc.log(f"{day:%d/%m}: unknown (forecast INCOMPLETE, no data from {', '.join(r['incomplete'][a.lead])})")
+    else:
+        result = day_outcome(r["truths"].get(day), any(day in s[k] for k in ("caught", "false", "unknown")))
+        sc.log(f"{day:%d/%m}: {result}" + (" (your report)" if day in r["reports"] else " (measured wind)"))
+        sc.log(f"current rule, {fmt_settings(cur['settings'])}: {counts(cur)}; {r['known']} known days")
+        better = suggestion(cur, r["ranked"], a.lead, r["known"])
+        sc.log(f"suggestion: {fmt_settings(better['settings'])}: {counts(better)}" if better else "no better rule found")
+    sc.log(f"details: {REPORT_PATH}")
+    print(IMS_CREDIT, flush=True)
+    return r["code"]
+
+
+def run(a, cfg, now=None, forecast_cache=None):
+    """The tuning itself: prints everything, returns what evening() summarises."""
     tz = ZoneInfo(cfg["timezone"])
+    now = now or dt.datetime.now(tz)
     reports = read_reports(a.reports)
-    yesterday = dt.datetime.now(tz).date() - dt.timedelta(days=1)
-    start = a.start or (min(reports) if reports else yesterday)
-    end = min(a.end or yesterday, yesterday)
+    last = now.date()   # today joins in the evening run, once its light is over; otherwise up to yesterday
+    if not (a.evening and now.hour >= EVENING_HOUR):
+        last -= dt.timedelta(days=1)
+    start = a.start or (min(reports) if reports else last)
+    end = min(a.end or last, last)
     days = [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
     leads = [int(x) for x in a.leads.split(",")]
     if a.lead not in leads:
         leads.append(a.lead)
 
-    kfs, sun, incomplete = fetch_forecasts(cfg, start, end, leads, tz, a.cache)
+    kfs, sun, incomplete = fetch_forecasts(cfg, start, end, leads, tz, forecast_cache or a.cache)
     obs = {}
     if not a.no_ims:
         try:
-            obs = fetch_observed(start, end, tz, a.cache)
+            obs = fetch_observed(start, end, tz, a.cache, today=now.date())
         except RuntimeError as e:
             print(f"! measured wind unavailable: {e}\n  (only the reports are used)", file=sys.stderr)
 
     print(f"Days {start} .. {end}  ({len(days)})")
     truths = {}
     for d in days:
-        measured, spell = observed_kite(cfg, obs, sun, d, min_kn=a.obs_min_kn) if obs else (None, None)
+        measured, spell = measured_kite(cfg, obs, sun, d, min_kn=a.obs_min_kn) if obs else (None, None)
         truths[d] = truth(reports.get(d), measured)
         r = reports.get(d)
-        label = "-" if not obs else {True: "kite", False: "no", None: "no readings"}[measured]
+        seen = any(t.date() == d for rd in obs.values() for t in rd)
+        label = "-" if not obs else {True: "kite", False: "no",
+                                     None: "unknown, gaps at Hadera" if seen else "no readings"}[measured]
         span = f"  spell {spell[0]:%H:%M}-{spell[1]:%H:%M}" if measured and spell else ""
         counts = ", ".join(f"{n} {sum(1 for t in rd if t.date() == d)}" for n, rd in obs.items())
         print(f"  {d:%a %d/%m}  report={r['outcome'] if r else '-':5}  measured={label}{span}"
@@ -382,17 +485,19 @@ def main(argv=None):
                   f"[{fmt_days(s['false'])}] ({false_rate(s):.0%}), fired on unmeasured days {len(s['unknown'])}")
 
     current = rank([cfg], kfs, truths, days, a.lead, a.max_false_rate)[0]
+    result = {"code": 0, "day": end, "reports": reports, "truths": truths, "known": known, "current": current,
+              "ranked": [], "incomplete": incomplete}
     show("Current rule", current)
     if a.lead in incomplete:
         print(f"\nNo options ranked: {a.lead} day(s) ahead is INCOMPLETE (no data from "
               f"{', '.join(incomplete[a.lead])}). Run again later; what was fetched is cached.")
-        return 1
-    if known < 5:
+        return {**result, "code": 1}
+    if known < MIN_KNOWN_DAYS:
         print(f"\nOnly {known} known day(s): the options below fit those days, not the season.")
     ranked = rank(all_variants(cfg), kfs, truths, days, a.lead, a.max_false_rate)
     for i, row in enumerate(ranked[:5], 1):
         show(f"Option {i}", row)
-    return 0
+    return {**result, "ranked": ranked}
 
 
 if __name__ == "__main__":

@@ -65,7 +65,15 @@ Added 2026-12-18 after 2026-12-17: kiteable wind at Dor from 11:30 until sunset,
 
 ## When the user reports a kite day (tuning the forecast rule)
 
-The user reports only two kinds of day (2026-12-20): a good kite day with **no** forecast event (`miss`), and a bad day that **had** a forecast event (`false`). Everything else (forecasts that came true, calm days) you judge yourself from the measured wind. Tune **only when the user reports a day**, and then do a full tuning: every day from the first report to yesterday, all lead times 0–3, the whole settings grid (the tool's defaults, no options). No scheduled or periodic runs. Every time:
+The user reports only two kinds of day (2026-12-20): a good kite day with **no** forecast event (`miss`), and a bad day that **had** a forecast event (`false`). Everything else (forecasts that came true, calm days) you judge yourself from the measured wind. A full tuning (every day from the first report, all lead times 0–3, the whole settings grid) runs by itself every evening (user, 2026-12-28, replacing "only when I report a day"), and by hand when the user reports a day.
+
+**The evening run** (`sea_calendar.py tune`, 21:10, after dark all year; `schedule.tune`, `null` turns it off):
+- It compares the rule the calendar uses (config.json included) with the measured wind, today included, so a false alarm or a miss is noticed without a report. The day's result is `hit` / `miss` / `false` / `calm` / `unknown`, judged against the forecast of the evening before. A report in `data/kite_days.csv` on `main` still wins.
+- It writes a few lines to `~/.sea-calendar/logs/tune.log` and the full output to `~/.sea-calendar/kite_tuning.txt` (last run only). To see it, ask the user for `cat ~/.sea-calendar/kite_tuning.txt`.
+- It **only suggests**: a rule that catches at least as many kite days with no more false alarms and is better in one of them, from 5 known days on. Changing the rule is still step 6 below. It doesn't touch the calendar, Gmail, the settings, `status.json` or `data/kite_days.csv`.
+- Only `sea_calendar.py` is installed, so it keeps its own clone of `main` in `~/.sea-calendar/tune-repo`, updated before each run.
+
+When the user reports a day:
 
 1. Add a line to `data/kite_days.csv`: `date,outcome,start,end,note`. `outcome` is `hit` (a forecast event, and there was kite wind), `miss` (kite wind, no forecast event) or `false` (a forecast event, no kite wind). `start`/`end` (HH:MM) are optional. The user's activity is not private: this file is public on purpose.
 2. The tool runs **on the server**, because the IMS key lives there, in the app's folder next to the Google sign-in: `~/.sea-calendar/ims_token.txt` (one line, mode 600, never committed; only the user puts it there). Push the report line on a branch, then give the user this command with that branch name, and ask them to paste the output (if the session is linked to the server, run it yourself):
@@ -75,7 +83,7 @@ The user reports only two kinds of day (2026-12-20): a good kite day with **no**
    ``` It only reads: no calendar, no Gmail, no settings.
    - Without the key it says so and uses only the reports. Never ask for the key in chat.
    - Open-Meteo's Previous Runs API can refuse requests ("Daily API request limit exceeded"), mostly from shared cloud addresses. The tool caches what it got; run it again later. A lead marked INCOMPLETE is not counted and not ranked: never present it as a result.
-3. How it decides what really happened: the user's report wins. Otherwise the measured wind at the IMS stations Hadera Port and Zikhron Ya'akov (the user says they have about the same wind as Dor): a kite day when either measured at least `--obs-min-kn` (18, the user's choice: "18 kt actual wind"), any direction, for an unbroken daylight hour. A day with neither is **unknown and not counted**: never assume an unreported day was a false alarm (user, 2026-12-18). Caesarea has no IMS station. First real run (2026-12-20), 12-17 11:30–16:36: Hadera Port averaged 18.3 kn (gusts to 32.7) and matched the user's report; Zikhron Ya'akov averaged only 7.2 kn (inland and higher), so in practice Hadera decides. At the 18 kn bar Hadera's unbroken spell was 15:00–17:10, shorter than the user's 11:30–sunset: measured wind can confirm less than the user had. The tool prints every day with each station's reading count, so a day with no readings stands out. (Measured wind: Israel Meteorological Service (IMS); IMS is not responsible for the data or its use and is not a party to this publication.)
+3. How it decides what really happened: the user's report wins. Otherwise the measured wind at the IMS stations Hadera Port and Zikhron Ya'akov (the user says they have about the same wind as Dor): a kite day when either measured at least `--obs-min-kn` (18, the user's choice: "18 kt actual wind"), any direction, for an unbroken daylight hour. A calm day counts only when Hadera Port has readings for at least 80% of the daylight (Zikhron Ya'akov alone reads too low to tell). A day with neither is **unknown and not counted**: never assume an unreported day was a false alarm (user, 2026-12-18). Caesarea has no IMS station. First real run (2026-12-20), 12-17 11:30–16:36: Hadera Port averaged 18.3 kn (gusts to 32.7) and matched the user's report; Zikhron Ya'akov averaged only 7.2 kn (inland and higher), so in practice Hadera decides. At the 18 kn bar Hadera's unbroken spell was 15:00–17:10, shorter than the user's 11:30–sunset: measured wind can confirm less than the user had. The tool prints every day with each station's reading count, so a day with no readings stands out. (Measured wind: Israel Meteorological Service (IMS); IMS is not responsible for the data or its use and is not a party to this publication.)
    - IMS rules the tool follows (references/ims-setup.md): one request per station per day (`/data/daily/YYYY/MM/DD`); readings count only if `valid` and `status: 1`; IMS times are always Israel standard time, also in summer; and IMS terms §3 require crediting IMS wherever its numbers are shown: the tool prints the credit line, keep it when you quote readings in a PR, a doc or a reply.
 4. The measured-wind bar (18 kn) and the forecast bar (17 kn) are the user's. For each `hit`/`miss` the tool prints what the stations read during the reported hours: if the stations read clearly less than 18 on days the user called kiteable (they are on land, not at the beach), tell the user and let them decide; don't change either bar on your own.
 5. It scores the current rule and the top 5 settings (12–22 kn, 1–3 models; any direction, or limited to 180–360° or 200–340° for comparison), for 0 (same day) to 3 days ahead, ranked for `--lead` (1 = the evening before). The limit is 33% false alarms among measured days.
@@ -88,6 +96,8 @@ The user reports only two kinds of day (2026-12-20): a good kite day with **no**
 | `week` | Sundays, random time 08:15–10:00 | today through +6 days |
 | `today` | every day 06:00 | today only |
 | `tomorrow` | every day 20:00 | tomorrow only |
+
+(A fourth run, `tune`, every day 21:10, only checks the kite forecast against the measured wind; it never touches the calendar.)
 
 Each run makes the managed events for its dates match the forecast: adds new windows, moves or retitles changed ones, deletes windows that disappeared.
 
@@ -108,7 +118,7 @@ Design choices worth knowing, because users will ask about them:
 3. `python3 ~/.sea-calendar/sea_calendar.py auth`
 4. `python3 ~/.sea-calendar/sea_calendar.py check --hourly` and read the output with the user. This is the first time real data is seen, so confirm the numbers look plausible for Dor (wave height especially, since the marine grid is coarse).
 5. `sync --mode week --dry-run`, then without `--dry-run`.
-6. `install-schedule` for the three automatic runs. launchd runs a job missed while the Mac slept as soon as it wakes. The Mac must be on (or wake) around those times.
+6. `install-schedule` for the automatic runs. launchd runs a job missed while the Mac slept as soon as it wakes. The Mac must be on (or wake) around those times.
 
 If the session is linked to the user's computer and file tools for it are available, use them to read or edit `~/.sea-calendar/config.json` directly. Otherwise give the exact lines to change.
 

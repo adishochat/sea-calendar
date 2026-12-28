@@ -44,7 +44,8 @@ installed until the next fix is pushed.
 | GitHub `main` | **Source of truth.** | Through a branch and a PR. |
 | The server's deploy clone | Reset to `main` on every deploy. | **No.** |
 | `~/.sea-calendar/sea_calendar.py` on the server | The installed script that cron runs. | **No.** The next deploy overwrites it. |
-| `~/.sea-calendar/config.json`, `token.json`, `client_secret.json`, `ims_token.txt`, `state.json`, `status.json`, `forecasts.sqlite`, `logs/` | Settings, Google sign-in, the IMS weather-station key, run state and forecast history. Not in git. | Only the user edits config and tokens. Never commit any of them. |
+| `~/.sea-calendar/config.json`, `token.json`, `client_secret.json`, `ims_token.txt`, `state.json`, `status.json`, `forecasts.sqlite`, `kite_tuning.txt`, `logs/` | Settings, Google sign-in, the IMS weather-station key, run state, forecast history and the last evening tuning. Not in git. | Only the user edits config and tokens. Never commit any of them. |
+| `~/.sea-calendar/tune-repo` on the server | The evening tuning's own clone, reset to `main` before each run. It follows `main` directly, not the tested deploy, and only reads. | **No.** |
 | A working clone on the server | Optional, can be behind `main`. | Only when the work needs the server (below), and pull first. |
 
 Use the server only when the work needs it, for example `sea_calendar.py check` (Open-Meteo can't be reached from the
@@ -57,6 +58,8 @@ goes back through a branch and a PR.
 - cron fires hourly, and the script acts only at the configured local hour (Asia/Jerusalem): `today` at 06:00,
   `tomorrow` at 20:00, and `week` on Sunday from 08:00 plus a random 15–120 minute delay. `--only-weekday 0` means
   **Sunday** (the script counts 0 = Sunday, not Python's 0 = Monday).
+- `sea_calendar.py tune` runs at 21:10 local time. It compares the kite forecast with the measured wind and only
+  writes its log and `kite_tuning.txt`: no calendar, no `status.json`, no settings.
 - A change to schedule times in `~/.sea-calendar/config.json` needs `install-schedule` by hand, unless a deploy
   happens soon. `random_delay_minutes` is read at run time and needs nothing.
 - Gmail access is read-only. Never write to Gmail.

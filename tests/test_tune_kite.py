@@ -187,7 +187,7 @@ class Incomplete(unittest.TestCase):
         run_raw = {"hourly": {"time": ["2026-12-17T12:00"], "wind_speed_10m_previous_day1": [15.0],
                               "wind_direction_10m_previous_day1": [320], "wind_gusts_10m_previous_day1": [20.0]}}
 
-        def fake(url, cache, headers=None):
+        def fake(url, cache, headers=None, slim=None):
             if "historical-forecast" in url:
                 return sun_raw
             if "gfs_seamless" in url:
@@ -258,7 +258,7 @@ class ObservedFetch(unittest.TestCase):
         from unittest import mock
         urls = []
 
-        def fake_cached(url, cache, headers=None):
+        def fake_cached(url, cache, headers=None, slim=None):
             urls.append(url)
             return {"data": []}
         with mock.patch.object(tk, "ims_get", return_value=self.STATIONS), \
@@ -289,7 +289,7 @@ class ObservedFetch(unittest.TestCase):
         day = lambda d: {"data": [{"datetime": f"2026-12-{d}T12:00:00+02:00",
                                    "channels": [{"name": "WS", "value": 9.0, "status": 1, "valid": True}]}]}
         with mock.patch.object(tk, "ims_get", return_value=self.STATIONS), \
-                mock.patch.object(tk, "cached_json", side_effect=lambda u, c, h=None: day(u[-2:])):
+                mock.patch.object(tk, "cached_json", side_effect=lambda u, c, h=None, slim=None: day(u[-2:])):
             obs = tk.fetch_observed(dt.date(2026, 12, 17), dt.date(2026, 12, 18), TZ, "/x", today=dt.date(2026, 12, 22))
         self.assertEqual(sorted(t.day for t in obs["HADERA PORT"]), [17, 18])
 
@@ -341,7 +341,7 @@ class DailyLines(unittest.TestCase):
         from contextlib import redirect_stdout
         d2, d3 = dt.date(2026, 12, 18), dt.date(2026, 12, 19)
         sun = {DAY: SUN[DAY], d2: (at(6, 36, d2), at(16, 37, d2)), d3: (at(6, 36, d3), at(16, 37, d3))}
-        obs = {"HADERA PORT": readings(11, 16, 19) | readings(11, 16, 8, day=d2),
+        obs = {"HADERA PORT": readings(11, 16, 19) | readings(6, 17, 8, day=d2),
                "ZIKHRON YAAQOV": readings(11, 12, 5)}
         with tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, encoding="utf-8") as f:
             f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
@@ -391,3 +391,140 @@ class FullTuningByDefault(unittest.TestCase):
         self.assertEqual(start, DAY)
         self.assertEqual(sorted(leads), [0, 1, 2, 3])
         self.assertLess(end, dt.date.today())
+
+
+class Coverage(unittest.TestCase):
+    """The user: never assume. A day is calm only when Hadera Port, the station that matches Dor, really covered it."""
+
+    def test_calm_needs_hadera_for_most_of_the_daylight(self):
+        full = readings(6, 18, 5)
+        self.assertIs(tk.measured_kite(cfg(), {"HADERA PORT": full}, SUN, DAY)[0], False)
+        self.assertIsNone(tk.measured_kite(cfg(), {"HADERA PORT": readings(6, 12, 5)}, SUN, DAY)[0])
+        self.assertIsNone(tk.measured_kite(cfg(), {"HADERA PORT": {}, "ZIKHRON YAAQOV": full}, SUN, DAY)[0])
+
+    def test_measured_kite_wind_counts_even_with_gaps(self):
+        self.assertIs(tk.measured_kite(cfg(), {"HADERA PORT": readings(11, 13, 19)}, SUN, DAY)[0], True)
+
+
+class SlimCache(unittest.TestCase):
+    def test_only_wind_channels_are_stored(self):
+        from unittest import mock
+        raw = {"stationId": 46, "data": [{"datetime": "2026-12-17T12:00:00+02:00", "channels": [
+            {"id": 1, "name": "WS", "alias": None, "value": 9.0, "status": 1, "valid": True},
+            {"id": 2, "name": "RH", "alias": None, "value": 60, "status": 1, "valid": True},
+            {"id": 3, "name": "WD", "value": 300, "status": 2, "valid": False}]}]}
+        with tempfile.TemporaryDirectory() as cache:
+            with mock.patch.object(sc, "http_json", return_value=raw):
+                first = tk.cached_json("https://example.invalid/a", cache, slim=tk.slim_ims)
+            again = tk.cached_json("https://example.invalid/a", cache, slim=tk.slim_ims)
+            with open(os.path.join(cache, os.listdir(cache)[0]), encoding="utf-8") as f:
+                self.assertNotIn("RH", f.read())
+        self.assertEqual(tk.parse_ims_data(first, TZ), tk.parse_ims_data(raw, TZ))
+        self.assertEqual(tk.parse_ims_data(again, TZ), tk.parse_ims_data(raw, TZ))
+
+
+class Outcome(unittest.TestCase):
+    def test_outcomes(self):
+        self.assertEqual([tk.day_outcome(t, f) for t, f in
+                          ((True, True), (True, False), (False, True), (False, False), (None, True))],
+                         ["hit", "miss", "false", "calm", "unknown"])
+
+
+def row(caught, missed, false, kn=17):
+    return {"settings": {"min_wind_kn": kn, "min_models": 1, "direction": None},
+            "score": {1: {"caught": [DAY] * caught, "missed": [DAY] * missed, "false": [DAY] * false, "unknown": []}}}
+
+
+class Suggestion(unittest.TestCase):
+    """Only a rule that is better without costing anything: no fewer kite days caught and no more false alarms."""
+
+    def test_fewer_false_alarms_same_kite_days(self):
+        better = row(2, 0, 0, kn=19)
+        self.assertIs(tk.suggestion(row(2, 0, 2), [better, row(2, 0, 2)], 1, known=6), better)
+
+    def test_no_suggestion_when_it_would_miss_a_kite_day_or_is_equal(self):
+        self.assertIsNone(tk.suggestion(row(2, 0, 2), [row(1, 1, 0), row(2, 0, 2)], 1, known=6))
+
+    def test_no_suggestion_when_it_adds_false_alarms(self):
+        self.assertIsNone(tk.suggestion(row(1, 1, 0), [row(2, 0, 1)], 1, known=6))
+
+    def test_no_suggestion_from_fewer_than_5_known_days(self):
+        self.assertIsNone(tk.suggestion(row(2, 0, 2), [row(2, 0, 0)], 1, known=4))
+
+
+class Evening(unittest.TestCase):
+    D = dt.date(2026, 12, 28)
+    SUN = {D: (at(6, 40, D), at(16, 43, D))}
+
+    def run_evening(self, now, obs, models, incomplete=None, ims_error=None):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        reports = os.path.join(tmp.name, "r.csv")
+        with open(reports, "w", encoding="utf-8") as f:
+            f.write("date,outcome,start,end,note\n2026-12-17,miss,,,\n")
+        self.report = os.path.join(tmp.name, "kite_tuning.txt")
+        kf = kf_for(self.D, models, sun=self.SUN)
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts",
+                               return_value=({l: kf for l in range(4)}, self.SUN, incomplete or {})) as self.ff, \
+                mock.patch.object(tk, "fetch_observed", return_value=obs, side_effect=ims_error), \
+                mock.patch.object(tk, "REPORT_PATH", self.report), \
+                mock.patch.object(sc, "CONFIG_PATH", os.path.join(tmp.name, "none.json")), \
+                redirect_stdout(out), redirect_stderr(io.StringIO()):
+            self.code = tk.main(["--evening", "--reports", reports], now=now)
+        return out.getvalue()
+
+    WINDY = {"gfs_seamless": {h: 20 for h in range(10, 16)}}
+
+    def test_false_alarm_noticed_without_a_report(self):
+        text = self.run_evening(at(21, 10, self.D), {"HADERA PORT": readings(6, 18, 6, day=self.D)}, self.WINDY)
+        self.assertIn("28/12: false", text)
+        self.assertIn(tk.IMS_CREDIT, text)
+        self.assertEqual(self.code, 0)
+        with open(self.report, encoding="utf-8") as f:
+            full = f.read()
+        self.assertIn("Mon 28/12  report=-      measured=no", full)
+        self.assertIn("Current rule", full)
+        self.assertNotIn("Option 1", text)                  # the log stays short; the details are in the file
+
+    def test_miss_noticed_without_a_report(self):
+        text = self.run_evening(at(21, 10, self.D), {"HADERA PORT": readings(6, 18, 22, day=self.D)}, {})
+        self.assertIn("28/12: miss", text)
+
+    def test_no_measured_wind_is_unknown_not_a_false_alarm(self):
+        text = self.run_evening(at(21, 10, self.D), None, self.WINDY, ims_error=RuntimeError("IMS key missing"))
+        self.assertIn("28/12: unknown", text)
+
+    def test_missing_model_gives_no_verdict(self):
+        text = self.run_evening(at(21, 10, self.D), {"HADERA PORT": readings(6, 18, 6, day=self.D)}, {},
+                                incomplete={1: ["gfs_seamless"]})
+        self.assertIn("28/12: unknown", text)
+        self.assertIn("INCOMPLETE", text)
+        self.assertEqual(self.code, 1)
+
+    def test_today_counts_only_after_dark(self):
+        self.run_evening(at(12, 0, self.D), {}, {})
+        self.assertEqual(self.ff.call_args[0][2], self.D - dt.timedelta(days=1))
+        self.run_evening(at(21, 10, self.D), {}, {})
+        self.assertEqual(self.ff.call_args[0][2], self.D)
+
+    def test_forecasts_are_not_piled_up_in_the_cache(self):
+        self.run_evening(at(21, 10, self.D), {}, {})
+        cache = self.ff.call_args[0][5]
+        self.assertNotEqual(cache, tk.CACHE_DIR)
+        self.assertFalse(os.path.exists(cache))
+
+    def test_failed_evening_is_one_log_line(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(tk, "REPORT_PATH", "/nonexistent/never-written"), \
+                mock.patch.object(sc, "CONFIG_PATH", "/nonexistent/none.json"), redirect_stdout(out):
+            self.assertEqual(tk.main(["--evening"], now=at(21, 10, self.D)), 1)
+        self.assertIn("ERROR: timed out", out.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()), 1)

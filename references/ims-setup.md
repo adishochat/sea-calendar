@@ -28,6 +28,8 @@ curl -s -H "Authorization: ApiToken $(cat ~/.sea-calendar/ims_token.txt)" https:
 
 ## 4. Run the tuning tool
 
+It runs by itself every evening at 21:10; the result is in `~/.sea-calendar/kite_tuning.txt`. By hand:
+
 ```
 cd ~ && { git -C sea-calendar-tune pull -q 2>/dev/null || git clone -q https://github.com/adishochat/sea-calendar.git sea-calendar-tune; } && python3 sea-calendar-tune/scripts/tune_kite.py
 ```
