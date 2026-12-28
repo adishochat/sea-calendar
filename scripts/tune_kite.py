@@ -398,8 +398,12 @@ def evening(a, now=None):
     The forecasts go to a temporary cache: their date range grows by a day every evening, so nothing is reused."""
     cfg, out = sc.load_config(), io.StringIO()
     now = now or dt.datetime.now(ZoneInfo(cfg["timezone"]))
-    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
-        r = run(a, cfg, now, forecast_cache=tmp)
+    try:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
+            r = run(a, cfg, now, forecast_cache=tmp)
+    except Exception as e:   # the next evening covers this day too
+        sc.log(f"ERROR: {e}")
+        return 1
     with open(REPORT_PATH, "w", encoding="utf-8") as f:
         f.write(f"{now:%Y-%m-%d %H:%M}\n{out.getvalue()}")
 

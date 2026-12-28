@@ -516,3 +516,15 @@ class Evening(unittest.TestCase):
         cache = self.ff.call_args[0][5]
         self.assertNotEqual(cache, tk.CACHE_DIR)
         self.assertFalse(os.path.exists(cache))
+
+    def test_failed_evening_is_one_log_line(self):
+        from unittest import mock
+        import io
+        from contextlib import redirect_stdout
+        out = io.StringIO()
+        with mock.patch.object(tk, "fetch_forecasts", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(tk, "REPORT_PATH", "/nonexistent/never-written"), \
+                mock.patch.object(sc, "CONFIG_PATH", "/nonexistent/none.json"), redirect_stdout(out):
+            self.assertEqual(tk.main(["--evening"], now=at(21, 10, self.D)), 1)
+        self.assertIn("ERROR: timed out", out.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()), 1)

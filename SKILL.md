@@ -118,7 +118,7 @@ Design choices worth knowing, because users will ask about them:
 3. `python3 ~/.sea-calendar/sea_calendar.py auth`
 4. `python3 ~/.sea-calendar/sea_calendar.py check --hourly` and read the output with the user. This is the first time real data is seen, so confirm the numbers look plausible for Dor (wave height especially, since the marine grid is coarse).
 5. `sync --mode week --dry-run`, then without `--dry-run`.
-6. `install-schedule` for the three automatic runs. launchd runs a job missed while the Mac slept as soon as it wakes. The Mac must be on (or wake) around those times.
+6. `install-schedule` for the automatic runs. launchd runs a job missed while the Mac slept as soon as it wakes. The Mac must be on (or wake) around those times.
 
 If the session is linked to the user's computer and file tools for it are available, use them to read or edit `~/.sea-calendar/config.json` directly. Otherwise give the exact lines to change.
 
