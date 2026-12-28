@@ -12,7 +12,8 @@ Commands
   auth                 one-time Google sign-in (needs ~/.sea-calendar/client_secret.json)
   check                print the assessment, touch nothing
   sync --mode M        write to the calendar; M = week | today | tomorrow
-  install-schedule     (macOS) install launchd jobs for the three runs
+  tune                 check the kite forecast rule against the measured wind (every evening; only suggests)
+  install-schedule     install the automatic runs (cron on Linux, launchd on macOS)
   uninstall-schedule   remove them
 """
 import argparse
@@ -57,6 +58,9 @@ TOKEN_PATH = os.path.join(HOME, "token.json")
 CLIENT_PATH = os.path.join(HOME, "client_secret.json")
 LOG_DIR = os.path.join(HOME, "logs")
 HISTORY_PATH = os.path.join(HOME, "forecasts.sqlite")   # what each run's models said, for tuning the kite rule
+# The evening tuning needs tune_kite.py and the user's reports, but only this file is installed: it keeps a clone.
+REPO_URL = "https://github.com/adishochat/sea-calendar.git"
+TUNE_REPO = os.path.join(HOME, "tune-repo")
 # read by the dashboard; next to the installed script (~/.sea-calendar/)
 STATUS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "status.json")
 
@@ -113,6 +117,8 @@ DEFAULT_CONFIG = {
         "week": {"weekday": 0, "hour": 8, "minute": 0, "random_delay_minutes": [15, 120]},
         "today": {"hour": 6, "minute": 0},                  # every morning
         "tomorrow": {"hour": 20, "minute": 0},              # every evening
+        # Kite tuning, after dark all year (user, 2026-12-28). null turns it off.
+        "tune": {"hour": 21, "minute": 10},
     },
 }
 
@@ -1503,6 +1509,36 @@ def run_sync(args, cfg, now):
     return result
 
 
+def update_tune_repo():
+    """Bring TUNE_REPO to the latest main. Without GitHub, the copy from last time is used."""
+    git = ["git", "-C", TUNE_REPO]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if not os.path.isdir(os.path.join(TUNE_REPO, ".git")):
+        steps = [["git", "clone", "-q", "--depth", "1", "--branch", "main", REPO_URL, TUNE_REPO]]
+    else:
+        steps = [git + ["fetch", "-q", "--depth", "1", "origin", "main"], git + ["reset", "-q", "--hard", "FETCH_HEAD"]]
+    for cmd in steps:
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=300)
+        if r.returncode:
+            msg = f"could not update the tuning tool: {r.stderr.strip()}"
+            if len(steps) == 1:
+                raise RuntimeError(msg)
+            log(f"warning: {msg}; using the copy from last time")
+            return
+
+
+def cmd_tune(args):
+    """The evening kite tuning. Only reads the forecasts, the measured wind and the reports: no calendar, no
+    status.json (that is sync's), no settings change."""
+    cfg = load_config()
+    if not should_run(dt.datetime.now(ZoneInfo(cfg["timezone"])), args.only_hour):
+        return
+    update_tune_repo()
+    r = subprocess.run([sys.executable, os.path.join(TUNE_REPO, "scripts", "tune_kite.py"), "--evening"], timeout=3600)
+    if r.returncode:
+        raise RuntimeError("evening kite tuning did not finish (details above)")
+
+
 def cmd_init(_args):
     os.makedirs(LOG_DIR, exist_ok=True)
     target = os.path.join(HOME, "sea_calendar.py")
@@ -1575,7 +1611,8 @@ def cmd_auth(_args):
     print("signed in; token saved")
 
 
-LABELS = {"week": "com.seacal.week", "today": "com.seacal.today", "tomorrow": "com.seacal.tomorrow"}
+LABELS = {"week": "com.seacal.week", "today": "com.seacal.today", "tomorrow": "com.seacal.tomorrow",
+          "tune": "com.seacal.tune"}
 
 
 def install_launchd():
@@ -1588,12 +1625,15 @@ def install_launchd():
     os.makedirs(LOG_DIR, exist_ok=True)
     uid = os.getuid()
     for mode, label in LABELS.items():
+        if not cfg["schedule"].get(mode):
+            continue
+        run = ["tune"] if mode == "tune" else ["sync", "--mode", mode, "--scheduled"]
         when = {k: v for k, v in {"Weekday": cfg["schedule"][mode].get("weekday"),
                                   "Hour": cfg["schedule"][mode]["hour"],
                                   "Minute": cfg["schedule"][mode]["minute"]}.items() if v is not None}
         plist = {
             "Label": label,
-            "ProgramArguments": [sys.executable, script, "sync", "--mode", mode, "--scheduled"],
+            "ProgramArguments": [sys.executable, script, *run],
             "StartCalendarInterval": when,
             "StandardOutPath": os.path.join(LOG_DIR, f"{mode}.log"),
             "StandardErrorPath": os.path.join(LOG_DIR, f"{mode}.log"),
@@ -1615,8 +1655,8 @@ def cron_block(cfg, script, py, log_dir):
     timezone, cron's CRON_TZ support and Israel's clock change do not matter."""
     s = cfg["schedule"]
 
-    def line(mode, sched, extra=""):
-        return (f"{sched['minute']} * * * * {shlex.quote(py)} {shlex.quote(script)} sync --mode {mode} "
+    def line(mode, sched, extra="", cmd=None):
+        return (f"{sched['minute']} * * * * {shlex.quote(py)} {shlex.quote(script)} {cmd or 'sync --mode ' + mode} "
                 f"--only-hour {sched['hour']}{extra} >> {shlex.quote(os.path.join(log_dir, mode + '.log'))} 2>&1")
     wk = s["week"]
     return "\n".join([
@@ -1625,6 +1665,7 @@ def cron_block(cfg, script, py, log_dir):
         line("week", wk, f" --only-weekday {wk.get('weekday', 0)}"),
         line("today", s["today"]),
         line("tomorrow", s["tomorrow"]),
+        *([line("tune", s["tune"], cmd="tune")] if s.get("tune") else []),
         CRON_END]) + "\n"
 
 
@@ -1707,6 +1748,9 @@ def main(argv=None):
     s.add_argument("--scheduled", action="store_true",
                    help="started by the schedule (used by launchd): apply schedule.<mode>.random_delay_minutes")
     s.set_defaults(fn=cmd_sync)
+    t = sub.add_parser("tune")
+    t.add_argument("--only-hour", type=int, help="run only when the local hour matches (used by cron)")
+    t.set_defaults(fn=cmd_tune)
     sub.add_parser("install-schedule").set_defaults(fn=cmd_install_schedule)
     sub.add_parser("uninstall-schedule").set_defaults(fn=cmd_uninstall_schedule)
     args = p.parse_args(argv)

@@ -19,6 +19,9 @@ and **kite** windows from the "יש משהו?" email alerts in Gmail and from th
   better settings. It runs on the server, where the key is, and only reads. Getting the key:
   `references/ims-setup.md`. Measured wind data: Israel Meteorological Service (IMS); IMS is not responsible for it
   and is not a party to its use here.
+- It also runs by itself every evening at 21:10 (`sea_calendar.py tune`): it checks that day's kite forecast against
+  the measured wind and looks for a better rule. It only suggests: a few lines in `~/.sea-calendar/logs/tune.log`, all
+  the details in `~/.sea-calendar/kite_tuning.txt`. It needs `git`. `schedule.tune: null` turns it off.
 - Wind and waves from Open-Meteo (a failed request is retried after 30 s, 2 min and 5 min); optional Windguru WRF-9 as a second wind source (experimental, off by default).
 - Events are tentative, show as free, have no reminders, and live in their own calendar ("תחזית ים").
 - Each scheduled sync writes `status.json` next to the script (`lastRun`, `ok`, `nextSwimWindow`, `eventsThisWeek`,

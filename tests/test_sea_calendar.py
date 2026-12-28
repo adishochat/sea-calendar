@@ -1,7 +1,10 @@
+import argparse
 import datetime as dt
 import itertools
 import os
+import subprocess
 import sys
+import tempfile
 import unittest
 from zoneinfo import ZoneInfo
 
@@ -353,16 +356,23 @@ class CronAndGate(unittest.TestCase):
     def test_cron_block_roundtrip(self):
         blk = sc.cron_block(cfg(), "/home/u/.sea-calendar/sea_calendar.py", "/usr/bin/python3", "/home/u/.sea-calendar/logs")
         lines = [l for l in blk.splitlines() if not l.startswith("#")]
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
         self.assertIn("--mode week --only-hour 8 --only-weekday 0 >>", lines[0])   # unchanged: no reinstall needed
         self.assertTrue(lines[0].startswith("0 * * * * "))
         self.assertIn("--mode today --only-hour 6", lines[1])
         self.assertIn("--mode tomorrow --only-hour 20", lines[2])
+        self.assertTrue(lines[3].startswith("10 * * * * "))                        # not at the busy round hour
+        self.assertIn("sea_calendar.py tune --only-hour 21 >>", lines[3])
+        self.assertIn("/logs/tune.log", lines[3])
         existing = "MAILTO=me\n0 5 * * * backup.sh\n"
         merged = existing + "\n" + blk
         self.assertEqual(sc.strip_cron_block(merged).strip(), existing.strip())   # other jobs survive removal
         again = sc.strip_cron_block(merged) + "\n" + blk                          # re-install replaces, not duplicates
         self.assertEqual(again.count(sc.CRON_BEGIN), 1)
+
+    def test_evening_tuning_can_be_turned_off(self):
+        off = sc.deep_merge(cfg(), {"schedule": {"tune": None}})
+        self.assertNotIn(" tune ", sc.cron_block(off, "/s.py", "/usr/bin/python3", "/logs"))
 
     def test_random_delay_range(self):
         self.assertEqual(sc.random_delay(None), 0)
@@ -379,6 +389,74 @@ class CronAndGate(unittest.TestCase):
 
     def test_strip_on_empty(self):
         self.assertEqual(sc.strip_cron_block(""), "")
+
+
+class EveningTuningCommand(unittest.TestCase):
+    """`tune` runs tune_kite.py --evening from its own clone of main: the installed copy is sea_calendar.py alone."""
+
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.origin = os.path.join(self.tmp.name, "origin")
+        self.clone = os.path.join(self.tmp.name, "home", "tune-repo")
+        self.out = os.path.join(self.tmp.name, "ran.txt")
+        os.makedirs(os.path.join(self.origin, "scripts"))
+        self.git("init", "-q", "-b", "main")
+        self.commit("one")
+        for name, value in (("TUNE_REPO", self.clone), ("REPO_URL", self.origin),
+                            ("CONFIG_PATH", os.path.join(self.tmp.name, "none.json")),
+                            ("STATUS_PATH", os.path.join(self.tmp.name, "status.json"))):
+            p = mock.patch.object(sc, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(sc, "log")
+        self.log = p.start()
+        self.addCleanup(p.stop)
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.origin, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
+
+    def commit(self, text, code=0):
+        with open(os.path.join(self.origin, "scripts", "tune_kite.py"), "w", encoding="utf-8") as f:
+            f.write(f"import sys\nopen({self.out!r}, 'a').write('{text} ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+                    f"sys.exit({code})\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", text)
+
+    def ran(self):
+        if not os.path.exists(self.out):
+            return []
+        with open(self.out, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def tune(self, only_hour=None):
+        sc.cmd_tune(argparse.Namespace(only_hour=only_hour))
+
+    def test_runs_the_latest_main_each_time(self):
+        self.tune()
+        self.commit("two")
+        self.tune()
+        self.assertEqual(self.ran(), ["one --evening", "two --evening"])
+
+    def test_other_hours_do_nothing(self):
+        self.tune(only_hour=(dt.datetime.now(TZ).hour + 1) % 24)
+        self.assertEqual(self.ran(), [])
+        self.assertFalse(os.path.exists(self.clone))
+
+    def test_github_down_uses_the_copy_it_has(self):
+        self.tune()
+        os.rename(self.origin, self.origin + "-gone")
+        self.tune()
+        self.assertEqual(self.ran(), ["one --evening"] * 2)
+        self.assertIn("warning", self.log.call_args[0][0])
+
+    def test_failure_is_reported_and_status_json_untouched(self):
+        self.commit("bad", code=1)
+        with self.assertRaises(RuntimeError):
+            self.tune()
+        self.assertFalse(os.path.exists(sc.STATUS_PATH))      # the dashboard's file belongs to sync alone
 
 
 class OpenMeteoRetry(unittest.TestCase):
